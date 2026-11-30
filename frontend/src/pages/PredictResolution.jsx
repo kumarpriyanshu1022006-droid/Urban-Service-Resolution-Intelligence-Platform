@@ -3,10 +3,12 @@ import PredictionForm from '../components/forms/PredictionForm';
 import PredictionResultCard from '../components/forms/PredictionResultCard';
 import Notice from '../components/ui/Notice';
 import Card from '../components/ui/Card';
+import SectionHeader from '../components/ui/SectionHeader';
 import { predictResolutionTime } from '../services/api';
-
+import { useLanguage } from '../i18n';
 
 export default function PredictResolution({ apiHealth, initialData }) {
+  const { t } = useLanguage();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
   const [validationDetails, setValidationDetails] = useState(null);
@@ -43,25 +45,19 @@ export default function PredictResolution({ apiHealth, initialData }) {
   return (
     <div className="space-y-6">
       {/* Page Header */}
-      <div className="pb-2 border-b border-[#DCDDD4]">
-        <span className="text-xs font-semibold uppercase tracking-wider text-[#68716A]">
-          Predictive Decision Support
-        </span>
-        <h1 className="text-2xl sm:text-3xl font-serif font-normal text-[#252C29] mt-0.5">
-          Estimate resolution time
-        </h1>
-        <p className="text-xs sm:text-sm text-[#68716A] mt-1">
-          Enter the details of a service request to estimate how long resolution may take.
-        </p>
-      </div>
+      <SectionHeader
+        index="11"
+        title={t('predict.title')}
+        subtitle={t('predict.subtitle')}
+      />
 
       {/* Backend Health Check Alert if offline */}
       {!apiHealth?.success && (
         <Notice
           variant="warning"
-          title="FastAPI Service Unreachable"
+          title={t('predict.apiOfflineTitle')}
         >
-          The prediction backend is currently unreachable at <code>http://127.0.0.1:8000</code>. Ensure that the FastAPI server is running with <code>uvicorn api.main:app --port 8000</code> before submitting requests.
+          {t('predict.apiOfflineBody')}
         </Notice>
       )}
 

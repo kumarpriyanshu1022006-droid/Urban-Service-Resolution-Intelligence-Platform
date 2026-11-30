@@ -11,17 +11,17 @@ export default function Card({
   headerClassName = '',
 }) {
   return (
-    <div className={`bg-white border border-[#DCDDD4] rounded-lg shadow-[0_1px_3px_rgba(37,44,41,0.04)] overflow-hidden ${className}`}>
+    <div className={`bg-[var(--sheet)] border border-[var(--rule)] rounded-[4px] overflow-hidden ${className}`}>
       {(title || subtitle || action) && (
-        <div className={`px-5 py-4 border-b border-[#DCDDD4] flex items-center justify-between gap-4 ${headerClassName}`}>
+        <div className={`px-5 py-4 border-b border-[var(--rule)] flex flex-wrap items-center justify-between gap-4 ${headerClassName}`}>
           <div>
             {title && (
-              <h3 className="text-base font-semibold text-[#252C29] tracking-tight">
+              <h3 className="text-base font-serif font-normal text-[var(--ink)]">
                 {title}
               </h3>
             )}
             {subtitle && (
-              <p className="text-xs text-[#68716A] mt-0.5">
+              <p className="text-xs text-[var(--ink-2)] mt-0.5">
                 {subtitle}
               </p>
             )}
@@ -33,7 +33,7 @@ export default function Card({
         {children}
       </div>
       {footer && (
-        <div className="px-5 py-3 border-t border-[#DCDDD4] bg-[#ECEAE2]/40 text-xs text-[#68716A]">
+        <div className="px-5 py-3 border-t border-[var(--rule)] bg-[var(--paper)]/60 text-xs text-[var(--ink-2)]">
           {footer}
         </div>
       )}

@@ -5,8 +5,9 @@ import joblib
 import numpy as np
 import pandas as pd
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Depends
 from pydantic import BaseModel, Field
+from api.auth import require_role
 
 
 # --------------------------------------------------
@@ -41,6 +42,7 @@ NUMERICAL_FEATURES = config["numerical_features"]
 COMPLAINT_TYPE = "Problem (formerly Complaint Type)"
 CREATED_DATE = "Created Date"
 
+from typing import Dict, Any
 from fastapi.middleware.cors import CORSMiddleware
 
 app = FastAPI(
@@ -65,6 +67,9 @@ app.include_router(historical_router)
 
 from api.operational_router import router as operational_router, set_predictor
 app.include_router(operational_router, prefix="/api/operations", tags=["Operations"])
+
+from api.rewards_router import router as rewards_router
+app.include_router(rewards_router)
 
 
 
@@ -270,5 +275,8 @@ set_predictor(estimate_resolution)
 # --------------------------------------------------
 
 @app.post("/predict")
-def predict(request: PredictionRequest):
+def predict(
+    request: PredictionRequest,
+    current_user: Dict[str, Any] = Depends(require_role(["citizen", "staff", "admin"])),
+):
     return estimate_resolution(request.complaint)

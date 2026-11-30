@@ -1,12 +1,15 @@
 import React, { useState, useEffect } from 'react';
-import { BarChart3, AlertTriangle, Clock, CheckCircle2, RefreshCw, Activity, ArrowRight, ShieldCheck } from 'lucide-react';
+import { BarChart3, AlertTriangle, Clock, CheckCircle2, RefreshCw, ArrowRight, ShieldCheck } from 'lucide-react';
 import Card from '../components/ui/Card';
 import StatCard from '../components/ui/StatCard';
 import Button from '../components/ui/Button';
 import Notice from '../components/ui/Notice';
+import SectionHeader from '../components/ui/SectionHeader';
 import { fetchOperationalAnalytics } from '../services/api';
+import { useLanguage } from '../i18n';
 
 export default function OperationalAnalytics({ onNavigate }) {
+  const { t } = useLanguage();
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
@@ -34,42 +37,34 @@ export default function OperationalAnalytics({ onNavigate }) {
   return (
     <div className="space-y-6">
       {/* Header */}
-      <div className="pb-2 border-b border-[#DCDDD4] flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-        <div>
-          <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-[#68716A]">
-            <Activity className="w-4 h-4 text-[#254A40]" />
-            <span>Platform Operational Intelligence</span>
+      <SectionHeader
+        index="08"
+        title={t('operationalAnalytics.title')}
+        subtitle={t('operationalAnalytics.subtitle')}
+        action={
+          <div className="flex items-center gap-2">
+            <Button size="sm" variant="outline" onClick={loadAnalytics}>
+              <RefreshCw className="w-3.5 h-3.5 mr-1" />
+              {t('common.refresh')}
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => onNavigate && onNavigate('historical_analytics')}
+            >
+              {t('operationalAnalytics.viewHistoricalBtn')} <ArrowRight className="w-3.5 h-3.5 ml-1 inline" />
+            </Button>
           </div>
-          <h1 className="text-2xl sm:text-3xl font-serif font-normal text-[#252C29] mt-0.5">
-            Operational Telemetry & SLA Tracking
-          </h1>
-          <p className="text-xs sm:text-sm text-[#68716A] mt-1">
-            Real-time analytics computed strictly over complaints submitted and resolved through this application.
-          </p>
-        </div>
-
-        <div className="flex items-center gap-2">
-          <Button size="sm" variant="outline" onClick={loadAnalytics}>
-            <RefreshCw className="w-3.5 h-3.5 mr-1" />
-            Refresh
-          </Button>
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={() => onNavigate && onNavigate('historical_analytics')}
-          >
-            View Historical NYC 311 Archive <ArrowRight className="w-3.5 h-3.5 ml-1 inline" />
-          </Button>
-        </div>
-      </div>
+        }
+      />
 
       {/* Critical Data Separation Notice */}
-      <Notice variant="info" title="Operational Data Separation Disclosure">
-        Metrics displayed below reflect exclusively the operational SQLite platform database (new citizen submissions, active dispatches, and field verification events). Historical NYC 311 baseline statistics (14.48 GB archive) are accessed separately under the Historical Analytics tab.
+      <Notice variant="info" title={t('operationalAnalytics.disclosureTitle')}>
+        {t('operationalAnalytics.disclosureBody')}
       </Notice>
 
       {error && (
-        <Notice variant="danger" title="Telemetry Unavailable">
+        <Notice variant="danger" title={t('common.unavailable')}>
           {error}
         </Notice>
       )}
@@ -77,45 +72,45 @@ export default function OperationalAnalytics({ onNavigate }) {
       {/* High-Level Operational StatCards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <StatCard
-          label="Active Backlog"
+          label={t('operationalAnalytics.activeBacklog')}
           value={data?.total_active || 0}
-          context="Unassigned, assigned, or in-progress"
-          trend="Real-Time"
+          context={t('operationalAnalytics.activeBacklog')}
+          trend={t('common.online')}
           icon={Clock}
         />
         <StatCard
-          label="Overdue / SLA At-Risk"
+          label={t('operationalAnalytics.overdueSla')}
           value={data?.overdue_count || 0}
-          context="Elapsed duration > AI prediction"
-          trend={data?.overdue_count > 0 ? 'Action Required' : 'On Track'}
+          context={t('operationalAnalytics.slaCardSubtitle')}
+          trend={data?.overdue_count > 0 ? t('common.required') : t('common.online')}
           icon={AlertTriangle}
         />
         <StatCard
-          label="Awaiting Admin Verification"
+          label={t('operationalAnalytics.awaitingVerification')}
           value={data?.pending_verification_count || 0}
-          context="Staff reported work completed"
-          trend="Pending Verification"
+          context={t('operationalAnalytics.awaitingVerification')}
+          trend={t('operationalAnalytics.awaitingVerification')}
           icon={CheckCircle2}
         />
         <StatCard
-          label="Verified Closed Cases"
+          label={t('operationalAnalytics.verifiedClosed')}
           value={data?.closed_count || 0}
-          context="Total resolved and closed"
-          trend="Operational"
+          context={t('operationalAnalytics.verifiedClosed')}
+          trend={t('operationalAnalytics.verifiedClosed')}
           icon={ShieldCheck}
         />
       </div>
 
       {/* SLA Overdue / At-Risk Detection Card */}
       <Card
-        title="SLA Risk & Overdue Monitoring"
-        subtitle="Active complaints where elapsed resolution time has exceeded initial LightGBM duration estimate"
+        title={t('operationalAnalytics.slaCardTitle')}
+        subtitle={t('operationalAnalytics.slaCardSubtitle')}
       >
         {loading ? (
-          <div className="py-8 text-center text-xs text-[#68716A]">Loading SLA risk telemetry...</div>
+          <div className="py-8 text-center text-xs text-[#68716A]">{t('common.loading')}</div>
         ) : overdueCases.length === 0 ? (
           <div className="py-8 text-center text-xs text-[#367454] bg-[#367454]/5 rounded border border-[#367454]/20">
-            No complaints currently exceeding their estimated resolution time. All active tickets are within expected parameters.
+            {t('operationalAnalytics.slaEmpty')}
           </div>
         ) : (
           <div className="overflow-x-auto -mx-5 -my-5">

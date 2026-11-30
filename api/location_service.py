@@ -13,15 +13,205 @@ Features:
   (leaving database coordinates strictly NULL when unverified)
 """
 
+import os
 import re
+import math
 import time
 import json
 import logging
 import urllib.request
 import urllib.parse
+from datetime import datetime, timezone
 from typing import Optional, List, Dict, Any, Tuple
 
 logger = logging.getLogger(__name__)
+
+# Configurable Geolocation Verification & Anti-Spoofing Thresholds
+def get_geolocation_config() -> Dict[str, Any]:
+    """Return configurable geolocation verification thresholds from environment."""
+    return {
+        "verification_distance_threshold_meters": float(
+            os.environ.get("VERIFICATION_DISTANCE_THRESHOLD_METERS", "50.0")
+        ),
+        "poor_accuracy_threshold_meters": float(
+            os.environ.get("GPS_POOR_ACCURACY_METERS", "50.0")
+        ),
+        "max_gps_age_seconds": int(
+            os.environ.get("MAX_GPS_AGE_SECONDS", "900")
+        ),
+    }
+
+
+def haversine_distance_meters(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    """Compute great-circle distance between two GPS points in meters using stdlib math."""
+    r = 6371000.0
+    phi1 = math.radians(lat1)
+    phi2 = math.radians(lat2)
+    delta_phi = math.radians(lat2 - lat1)
+    delta_lambda = math.radians(lon2 - lon1)
+    a = (
+        math.sin(delta_phi / 2.0) ** 2
+        + math.cos(phi1) * math.cos(phi2) * math.sin(delta_lambda / 2.0) ** 2
+    )
+    c = 2.0 * math.atan2(math.sqrt(a), math.sqrt(max(0.0, 1.0 - a)))
+    return r * c
+
+
+def validate_gps_payload(
+    latitude: Optional[Any],
+    longitude: Optional[Any],
+    gps_accuracy: Optional[Any] = None,
+    captured_at: Optional[str] = None,
+    max_age_seconds: Optional[int] = None,
+) -> Tuple[Optional[float], Optional[float], Optional[float], Optional[str]]:
+    """
+    Validate GPS coordinates, accuracy, and capture timestamp.
+    Raises ValueError on malformed, out-of-range, partial, or stale GPS readings.
+    Returns normalized (lat, lon, accuracy, captured_at_iso).
+    """
+    has_lat = latitude is not None and str(latitude).strip() != ""
+    has_lon = longitude is not None and str(longitude).strip() != ""
+
+    if has_lat != has_lon:
+        raise ValueError("Both latitude and longitude must be provided together.")
+
+    if not has_lat:
+        if gps_accuracy is not None and str(gps_accuracy).strip() != "":
+            raise ValueError("GPS accuracy cannot be provided without coordinates.")
+        return None, None, None, None
+
+    try:
+        f_lat = float(latitude)
+        f_lon = float(longitude)
+    except (ValueError, TypeError):
+        raise ValueError("Latitude and longitude must be valid numbers.")
+
+    if not (math.isfinite(f_lat) and math.isfinite(f_lon)):
+        raise ValueError("Latitude and longitude must be finite numbers.")
+    if not (-90.0 <= f_lat <= 90.0):
+        raise ValueError("Latitude must be between -90 and 90 degrees.")
+    if not (-180.0 <= f_lon <= 180.0):
+        raise ValueError("Longitude must be between -180 and 180 degrees.")
+
+    f_acc: Optional[float] = None
+    if gps_accuracy is not None and str(gps_accuracy).strip() != "":
+        try:
+            f_acc = float(gps_accuracy)
+        except (ValueError, TypeError):
+            raise ValueError("GPS accuracy must be a valid number.")
+        if not math.isfinite(f_acc) or f_acc < 0:
+            raise ValueError("GPS accuracy must be a non-negative finite number.")
+
+    clean_ts: Optional[str] = None
+    if captured_at is not None and str(captured_at).strip() != "":
+        raw_ts = str(captured_at).strip()
+        try:
+            iso_str = raw_ts[:-1] + "+00:00" if raw_ts.endswith("Z") else raw_ts
+            parsed = datetime.fromisoformat(iso_str)
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=timezone.utc)
+            now_utc = datetime.now(timezone.utc)
+            age_sec = (now_utc - parsed).total_seconds()
+            limit = max_age_seconds if max_age_seconds is not None else get_geolocation_config()["max_gps_age_seconds"]
+            if age_sec < -60:
+                raise ValueError("GPS capture timestamp cannot be in the future.")
+            if age_sec > limit:
+                raise ValueError(f"GPS reading is stale (captured {int(age_sec)}s ago; maximum allowed is {limit}s). Please retry location capture.")
+            clean_ts = parsed.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        except ValueError as exc:
+            if "stale" in str(exc).lower() or "future" in str(exc).lower():
+                raise
+            raise ValueError("Invalid GPS capture timestamp format; expected ISO-8601.")
+
+    return round(f_lat, 6), round(f_lon, 6), (round(f_acc, 1) if f_acc is not None else None), clean_ts
+
+
+def compute_location_comparison(complaint: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    Compare citizen reported GPS location vs field worker completion GPS location.
+    Never auto-approves or auto-rejects; provides structured distance & status for Admin review.
+    """
+    cfg = get_geolocation_config()
+    threshold_m = cfg["verification_distance_threshold_meters"]
+    poor_acc_m = cfg["poor_accuracy_threshold_meters"]
+
+    c_lat = complaint.get("latitude")
+    c_lon = complaint.get("longitude")
+    c_acc = complaint.get("gps_accuracy")
+    c_src = complaint.get("location_source") or "UNVERIFIED"
+    c_ts = complaint.get("location_captured_at")
+    c_addr = complaint.get("formatted_address") or complaint.get("incident_address")
+
+    w_lat = complaint.get("resolution_latitude")
+    w_lon = complaint.get("resolution_longitude")
+    w_acc = complaint.get("resolution_gps_accuracy")
+    w_src = complaint.get("resolution_location_source") or ("DEVICE_GPS" if w_lat is not None else "UNAVAILABLE")
+    w_ts = complaint.get("resolution_location_captured_at") or complaint.get("resolved_at")
+    w_addr = complaint.get("resolution_address")
+
+    has_citizen_gps = c_lat is not None and c_lon is not None
+    has_worker_gps = w_lat is not None and w_lon is not None
+
+    distance_m: Optional[float] = None
+    if has_citizen_gps and has_worker_gps:
+        distance_m = round(
+            haversine_distance_meters(float(c_lat), float(c_lon), float(w_lat), float(w_lon)),
+            1,
+        )
+
+    c_poor = c_acc is not None and float(c_acc) > poor_acc_m
+    w_poor = w_acc is not None and float(w_acc) > poor_acc_m
+
+    if not has_citizen_gps or not has_worker_gps:
+        status = "LOCATION_UNAVAILABLE"
+        if not has_citizen_gps and not has_worker_gps:
+            summary = "Location data unavailable for both citizen report and worker completion."
+        elif not has_citizen_gps:
+            summary = "Citizen GPS coordinates unavailable; distance cannot be computed."
+        else:
+            summary = "Worker completion GPS coordinates unavailable; distance cannot be computed."
+    elif c_poor or w_poor:
+        status = "INSUFFICIENT_ACCURACY"
+        reasons = []
+        if c_poor:
+            reasons.append(f"Citizen GPS accuracy ±{c_acc}m")
+        if w_poor:
+            reasons.append(f"Worker GPS accuracy ±{w_acc}m")
+        summary = f"GPS accuracy insufficient ({', '.join(reasons)} > ±{int(poor_acc_m)}m threshold). Measured distance: ~{distance_m}m."
+    elif distance_m is not None and distance_m <= threshold_m:
+        status = "WITHIN_THRESHOLD"
+        summary = f"Within configured threshold ({distance_m}m ≤ {int(threshold_m)}m)."
+    else:
+        status = "OUTSIDE_THRESHOLD"
+        summary = f"Outside configured threshold ({distance_m}m > {int(threshold_m)}m)."
+
+    return {
+        "status": status,
+        "summary": summary,
+        "distance_meters": distance_m,
+        "threshold_meters": threshold_m,
+        "poor_accuracy_threshold_meters": poor_acc_m,
+        "within_threshold": (distance_m <= threshold_m) if distance_m is not None else None,
+        "citizen": {
+            "latitude": c_lat,
+            "longitude": c_lon,
+            "accuracy_meters": c_acc,
+            "poor_accuracy": c_poor,
+            "location_source": c_src,
+            "captured_at": c_ts,
+            "incident_address": complaint.get("incident_address"),
+            "formatted_address": c_addr,
+        },
+        "worker": {
+            "latitude": w_lat,
+            "longitude": w_lon,
+            "accuracy_meters": w_acc,
+            "poor_accuracy": w_poor,
+            "location_source": w_src,
+            "captured_at": w_ts,
+            "detected_address": w_addr,
+        },
+    }
 
 # Bounding box for New York City (all five boroughs + waterways)
 NYC_BOUNDS = {

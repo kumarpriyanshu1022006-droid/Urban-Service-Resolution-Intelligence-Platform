@@ -115,7 +115,11 @@ def run_tests():
         f"--{boundary}\r\n"
         'Content-Disposition: form-data; name="photos"; filename="field_photo1.jpg"\r\n'
         "Content-Type: image/jpeg\r\n\r\n"
-    ).encode("utf-8") + img_bytes + f"\r\n--{boundary}--\r\n".encode("utf-8")
+    ).encode("utf-8") + img_bytes + (
+        f"\r\n--{boundary}\r\n"
+        'Content-Disposition: form-data; name="photos"; filename="field_photo2.jpg"\r\n'
+        "Content-Type: image/jpeg\r\n\r\n"
+    ).encode("utf-8") + build_test_image("green") + f"\r\n--{boundary}--\r\n".encode("utf-8")
 
     upload_res = client.post(
         f"/api/operations/complaints/{target_ref}/evidence",
@@ -163,7 +167,7 @@ def run_tests():
     assert abs(comp["resolution_latitude"] - 40.7306) < 1e-4
     assert abs(comp["resolution_longitude"] - (-73.9352)) < 1e-4
     assert abs(comp["resolution_gps_accuracy"] - 3.5) < 1e-4
-    assert len(jane_data["evidence"]) == 1
+    assert len(jane_data["evidence"]) == 2
     evidence_item = jane_data["evidence"][0]
     assert evidence_item["original_filename"] == "field_photo1.jpg"
     evidence_id = evidence_item["id"]
@@ -242,7 +246,11 @@ def run_tests():
         f"--{boundary}\r\n"
         'Content-Disposition: form-data; name="photos"; filename="rework_basin.jpg"\r\n'
         "Content-Type: image/jpeg\r\n\r\n"
-    ).encode("utf-8") + build_test_image("magenta") + f"\r\n--{boundary}--\r\n".encode("utf-8")
+    ).encode("utf-8") + build_test_image("magenta") + (
+        f"\r\n--{boundary}\r\n"
+        'Content-Disposition: form-data; name="photos"; filename="rework_basin2.jpg"\r\n'
+        "Content-Type: image/jpeg\r\n\r\n"
+    ).encode("utf-8") + build_test_image("yellow") + f"\r\n--{boundary}--\r\n".encode("utf-8")
 
     resubmit_res = client.post(
         f"/api/operations/complaints/{target_ref}/evidence",
@@ -281,8 +289,8 @@ def run_tests():
     assert admin_notes in closed_event["comment"]
     assert closed_event["is_public"] == 1
 
-    # Preserved evidence (2 items total)
-    assert len(closed_data["evidence"]) == 2
+    # Preserved evidence (4 items total)
+    assert len(closed_data["evidence"]) == 4
     print("[PASS] Citizen tracking for Verified Closure verified: Status=Closed, closed_at, resolution hours, and evidence preserved.")
 
     # 13. Repeated-review prevention on Closed complaint

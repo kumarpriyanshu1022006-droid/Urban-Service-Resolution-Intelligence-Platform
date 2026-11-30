@@ -384,6 +384,16 @@ def review_duplicate_candidate(
             now_str
         ))
 
+        # Void any pending civic reward points for confirmed duplicate complaint
+        from api import rewards_service as rs
+        rs.void_pending_points_for_complaint(
+            conn,
+            complaint_id=dup_id,
+            actor_id=admin_id,
+            reason=f"Confirmed duplicate of {orig_ref}; no reward points awarded.",
+            event_type="DUPLICATE_VOID",
+        )
+
     elif clean_action == "DISMISS":
         # Atomic conditional update: ensures exactly one concurrent request can claim and review
         cursor.execute("""

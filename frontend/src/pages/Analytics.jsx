@@ -3,6 +3,7 @@ import Card from '../components/ui/Card';
 import StatCard from '../components/ui/StatCard';
 import Notice from '../components/ui/Notice';
 import Button from '../components/ui/Button';
+import SectionHeader from '../components/ui/SectionHeader';
 import ResolutionDistributionChart from '../components/charts/ResolutionDistributionChart';
 import CategoryWorkloadChart from '../components/charts/CategoryWorkloadChart';
 import BoroughComparisonChart from '../components/charts/BoroughComparisonChart';
@@ -12,8 +13,10 @@ import {
   fetchHistoricalDistributions
 } from '../services/api';
 import { Clock, TrendingUp, BarChart2, Activity, Loader2, AlertCircle } from 'lucide-react';
+import { useLanguage } from '../i18n';
 
 export default function Analytics() {
+  const { t } = useLanguage();
   const [summary, setSummary] = useState(null);
   const [distributions, setDistributions] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -77,24 +80,16 @@ export default function Analytics() {
   return (
     <div className="space-y-6">
       {/* Page Header */}
-      <div className="pb-2 border-b border-[#DCDDD4]">
-        <div className="flex flex-col sm:flex-row sm:items-baseline sm:justify-between gap-1">
-          <div>
-            <span className="text-xs font-semibold uppercase tracking-wider text-[#68716A]">
-              Historical Performance Analytics
-            </span>
-            <h1 className="text-2xl sm:text-3xl font-serif font-normal text-[#252C29] mt-0.5">
-              Service resolution analytics
-            </h1>
-          </div>
-          <span className="text-xs text-[#8F6A2A] font-medium bg-[#C59A52]/15 px-2.5 py-1 rounded-md border border-[#C59A52]/30">
+      <SectionHeader
+        index="09"
+        title={t('historicalAnalytics.title')}
+        subtitle="Historical turnaround distributions, inter-borough workload velocity, and weekly volume dynamics from the historical dataset scan."
+        action={
+          <span className="font-mono text-[11px] text-[#8B5A06] font-medium bg-[#B97A0B]/10 px-2.5 py-1 rounded-[2px] border border-[#B97A0B]/30">
             Bounded Scan Window: 50,000 Records
           </span>
-        </div>
-        <p className="text-xs sm:text-sm text-[#68716A] mt-1">
-          Historical turnaround distributions, inter-borough workload velocity, and weekly volume dynamics from the historical dataset scan.
-        </p>
-      </div>
+        }
+      />
 
       {/* Backend Error Banner if API unavailable */}
       {error && (

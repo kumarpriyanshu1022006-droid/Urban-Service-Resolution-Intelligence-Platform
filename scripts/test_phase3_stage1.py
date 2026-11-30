@@ -198,7 +198,7 @@ def test_evidence_upload_validation_and_auth():
         data={"notes": "All refuse cleared successfully."}
     )
     assert res.status_code == 400, f"Expected 400 for 0 photos, got {res.status_code}"
-    assert "At least one completion evidence photo is required" in res.json()["detail"]
+    assert "At least 2 completion evidence photographs are required" in res.json()["detail"]
 
     # 6. More than 5 photos submitted -> 400
     files_6 = [
@@ -218,7 +218,7 @@ def test_evidence_upload_validation_and_auth():
     res = client.post(
         f"/api/operations/complaints/{ref}/evidence",
         headers={"Authorization": f"Bearer {dsny_token}"},
-        files={"photos": ("fake.png", fake_png, "image/png")},
+        files=[("photos", ("fake.png", fake_png, "image/png")), ("photos", ("valid.png", valid_png, "image/png"))],
         data={"notes": "Cleared bins completely."}
     )
     assert res.status_code == 400, f"Expected 400 for fake image, got {res.status_code}"
@@ -229,7 +229,7 @@ def test_evidence_upload_validation_and_auth():
     res = client.post(
         f"/api/operations/complaints/{ref}/evidence",
         headers={"Authorization": f"Bearer {dsny_token}"},
-        files={"photos": ("huge.png", oversized_data, "image/png")},
+        files=[("photos", ("huge.png", oversized_data, "image/png")), ("photos", ("valid.png", valid_png, "image/png"))],
         data={"notes": "Cleaned up refuse."}
     )
     assert res.status_code == 400, f"Expected 400 for oversized image, got {res.status_code}"
@@ -434,23 +434,24 @@ def test_admin_rejection_and_approval_workflow():
     finally:
         conn.close()
 
-    # 4. Staff re-submits completion with new evidence photo
+    # 4. Staff re-submits completion with 2 new evidence photos
     img3 = create_sample_png_bytes(color="purple")
+    img4 = create_sample_png_bytes(color="orange")
     res = client.post(
         f"/api/operations/complaints/{ref}/evidence",
         headers={"Authorization": f"Bearer {dsny_token}"},
-        files=[("photos", ("re_swept_curb.png", img3, "image/png"))],
+        files=[("photos", ("re_swept_curb.png", img3, "image/png")), ("photos", ("re_swept_curb2.png", img4, "image/png"))],
         data={"notes": "Deep degreasing completed on sidewalk curb."}
     )
     assert res.status_code == 200
     assert res.json()["status"] == "Resolved - Pending Verification"
 
-    # Total evidence count should now be 3 (2 prior + 1 new)
+    # Total evidence count should now be 4 (2 prior + 2 new)
     conn = op_db.get_db_connection()
     try:
         cur = conn.cursor()
         cur.execute("SELECT count(*) FROM complaint_evidence WHERE complaint_id = (SELECT id FROM complaints WHERE reference_no = ?);", (ref,))
-        assert cur.fetchone()[0] == 3
+        assert cur.fetchone()[0] == 4
     finally:
         conn.close()
 

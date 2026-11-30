@@ -15,9 +15,13 @@ import Card from '../components/ui/Card';
 import Button from '../components/ui/Button';
 import Notice from '../components/ui/Notice';
 import AuthenticatedImage from '../components/ui/AuthenticatedImage';
+import StatusBadge from '../components/ui/StatusBadge';
+import EvidencePlate from '../components/ui/EvidencePlate';
 import { fetchOperationalComplaintDetail, submitComplaintFeedback } from '../services/api';
+import { useLanguage } from '../i18n';
 
 export default function ComplaintTracking({ initialRef }) {
+  const { t, tStatus, tPriority, tCategory } = useLanguage();
   const [refInput, setRefInput] = useState(initialRef || '');
   const [currentRef, setCurrentRef] = useState(initialRef || 'NYC-2026-90412');
   const [data, setData] = useState(null);
@@ -106,13 +110,13 @@ export default function ComplaintTracking({ initialRef }) {
       <div className="pb-2 border-b border-[#DCDDD4] flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
           <span className="text-xs font-semibold uppercase tracking-wider text-[#68716A]">
-            Public Resolution Tracker
+            {t('nav.trackComplaint')}
           </span>
           <h1 className="text-2xl sm:text-3xl font-serif font-normal text-[#252C29] mt-0.5">
-            Track Complaint Status
+            {t('track.searchTitle')}
           </h1>
           <p className="text-xs sm:text-sm text-[#68716A] mt-1">
-            Real-time public audit timeline, operational updates, and expected resolution telemetry.
+            {t('track.searchSubtitle')}
           </p>
         </div>
 
@@ -121,7 +125,7 @@ export default function ComplaintTracking({ initialRef }) {
           <div className="relative">
             <input
               type="text"
-              placeholder="e.g. NYC-2026-90412"
+              placeholder={t('track.searchPlaceholder')}
               value={refInput}
               onChange={(e) => setRefInput(e.target.value)}
               className="text-xs px-3 py-2 bg-white border border-[#DCDDD4] rounded-md font-mono text-[#252C29] focus:outline-none focus:border-[#254A40] w-44 sm:w-56"
@@ -129,7 +133,7 @@ export default function ComplaintTracking({ initialRef }) {
           </div>
           <Button size="sm" variant="primary" type="submit">
             <Search className="w-3.5 h-3.5 mr-1" />
-            Lookup
+            {t('track.searchBtn')}
           </Button>
         </form>
       </div>
@@ -162,21 +166,7 @@ export default function ComplaintTracking({ initialRef }) {
                   <span className="font-mono text-xl font-bold text-[#254A40]">
                     {complaint.reference_no}
                   </span>
-                  <span className={`px-2.5 py-0.5 rounded text-xs font-semibold ${
-                    complaint.status === 'Closed'
-                      ? 'bg-[#367454]/15 text-[#367454] border border-[#367454]/30'
-                      : complaint.status === 'Resolved - Pending Verification'
-                      ? 'bg-[#8F6A2A]/15 text-[#8F6A2A] border border-[#8F6A2A]/30'
-                      : complaint.status === 'In Progress' && lastRejection
-                      ? 'bg-[#C59A52]/15 text-[#8F6A2A] border border-[#C59A52]/30'
-                      : 'bg-[#254A40]/10 text-[#254A40] border border-[#254A40]/20'
-                  }`}>
-                    {complaint.status === 'Resolved - Pending Verification'
-                      ? 'Resolved – Awaiting Verification'
-                      : complaint.status === 'In Progress' && lastRejection
-                      ? 'In Progress (Rework)'
-                      : complaint.status}
-                  </span>
+                  <StatusBadge status={complaint.status} isRework={Boolean(lastRejection)} />
                   <span className={`px-2 py-0.5 rounded text-xs font-medium ${
                     complaint.priority === 'Emergency'
                       ? 'bg-[#B4483E]/15 text-[#B4483E] font-bold border border-[#B4483E]/30'
@@ -184,7 +174,7 @@ export default function ComplaintTracking({ initialRef }) {
                       ? 'bg-[#C59A52]/15 text-[#8F6A2A] font-semibold border border-[#C59A52]/30'
                       : 'bg-[#ECEAE2] text-[#68716A]'
                   }`}>
-                    Operational Priority: {complaint.priority}
+                    {t('common.priority')}: {tPriority(complaint.priority)}
                   </span>
                   {complaint.suggested_priority && (
                     <span className="px-2 py-0.5 rounded text-[11px] bg-blue-50 text-blue-700 border border-blue-200" title="Rule-based triage classification based on municipal hazard matrices">
@@ -193,7 +183,7 @@ export default function ComplaintTracking({ initialRef }) {
                   )}
                 </div>
                 <h2 className="text-lg font-serif font-normal text-[#252C29] mt-2">
-                  {complaint.problem} — <span className="text-[#68716A] text-sm font-sans">{complaint.problem_detail}</span>
+                  {tCategory(complaint.problem)} — <span className="text-[#68716A] text-sm font-sans">{complaint.problem_detail}</span>
                 </h2>
                 <div className="flex items-center gap-1.5 text-xs text-[#68716A] mt-1">
                   <MapPin className="w-3.5 h-3.5" />
@@ -391,54 +381,86 @@ export default function ComplaintTracking({ initialRef }) {
               </div>
             )}
 
-            {/* Resolution Evidence Gallery */}
-            {data?.evidence && data.evidence.length > 0 ? (
-              <div className="p-4 bg-white border border-[#DCDDD4] rounded-lg text-xs space-y-3">
-                <div className="flex items-center justify-between">
-                  <span className="font-semibold text-[#252C29] flex items-center gap-1.5">
-                    <Camera className="w-4 h-4 text-[#254A40]" />
-                    Field Resolution Evidence Photos ({data.evidence.length})
-                  </span>
-                  <span className="text-[11px] text-[#68716A]">Authenticated Public Audit Media</span>
-                </div>
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                  {data.evidence.map((ev) => (
-                    <div
-                      key={ev.id}
-                      className="group relative rounded-lg overflow-hidden border border-[#DCDDD4] bg-[#ECEAE2]/30 cursor-pointer hover:border-[#254A40] transition-colors"
-                      onClick={() => setLightboxImage(ev)}
-                    >
-                      <AuthenticatedImage
-                        evidenceId={ev.id}
-                        alt={ev.original_filename || 'Evidence Photo'}
-                        className="w-full h-24 sm:h-28 object-cover group-hover:scale-105 transition-transform"
-                      />
-                      <div className="p-1.5 bg-white/95 border-t border-[#DCDDD4] text-[10px] text-[#68716A] truncate">
-                        <span className="truncate block font-medium text-[#252C29]">{ev.original_filename}</span>
-                        <span>{(ev.file_size / 1024).toFixed(0)} KB • {ev.created_at ? ev.created_at.split(' ')[0] : ''}</span>
+            {/* Before & After Evidence Gallery (Private to Submitting Citizen & Authorized Staff/Admin) */}
+            {data?.evidence && data.evidence.length > 0 ? (() => {
+              const beforePhotos = data.before_evidence || data.evidence.filter((e) => e.evidence_stage === 'CITIZEN_BEFORE');
+              const afterPhotos = data.after_evidence || data.evidence.filter((e) => e.evidence_stage !== 'CITIZEN_BEFORE');
+              return (
+                <div className="p-4 bg-white border border-[#DCDDD4] rounded-lg text-xs space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#ECEAE2] pb-2">
+                    <span className="font-semibold text-[#252C29] flex items-center gap-1.5">
+                      <Camera className="w-4 h-4 text-[#254A40]" />
+                      {t('track.evidenceTitle')}
+                    </span>
+                    <div className="flex items-center gap-2 text-[11px]">
+                      <span className="px-2 py-0.5 rounded bg-[#C59A52]/15 text-[#8F6A2A] font-medium">
+                        BEFORE: {beforePhotos.length}
+                      </span>
+                      <span className="px-2 py-0.5 rounded bg-[#367454]/15 text-[#254A40] font-medium">
+                        AFTER: {afterPhotos.length}
+                      </span>
+                    </div>
+                  </div>
+
+                  {beforePhotos.length > 0 && (
+                    <div className="space-y-2">
+                      <span className="text-[11px] font-semibold uppercase tracking-wider text-[#8F6A2A] block">
+                        {t('track.beforeLabel', { count: beforePhotos.length })}
+                      </span>
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                        {beforePhotos.map((ev) => (
+                          <EvidencePlate
+                            key={ev.id}
+                            evidence={ev}
+                            stageLabel="BEFORE"
+                            onClick={() => setLightboxImage(ev)}
+                          />
+                        ))}
                       </div>
                     </div>
-                  ))}
+                  )}
+
+                  {afterPhotos.length > 0 ? (
+                    <div className="space-y-2">
+                      <span className="text-[11px] font-semibold uppercase tracking-wider text-[#254A40] block">
+                        {t('track.afterLabel', { count: afterPhotos.length })}
+                      </span>
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                        {afterPhotos.map((ev) => (
+                          <EvidencePlate
+                            key={ev.id}
+                            evidence={ev}
+                            stageLabel="AFTER"
+                            onClick={() => setLightboxImage(ev)}
+                          />
+                        ))}
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="p-2.5 bg-[#ECEAE2]/40 border border-[#DCDDD4] rounded text-[11px] text-[#68716A]">
+                      {t('track.afterPending')}
+                    </div>
+                  )}
                 </div>
-              </div>
-            ) : (complaint.status === 'Resolved - Pending Verification' || complaint.status === 'Closed') ? (
+              );
+            })() : (complaint.status === 'Resolved - Pending Verification' || complaint.status === 'Closed') ? (
               <div className="p-3 bg-[#ECEAE2]/40 border border-[#DCDDD4] rounded-lg text-xs text-[#68716A] flex items-center gap-2">
                 <ShieldCheck className="w-4 h-4 text-[#68716A] shrink-0" />
-                <span>Field completion photos and diagnostics are restricted to the verified submitting citizen and authorized municipal staff.</span>
+                <span>{t('track.restrictedNotice')}</span>
               </div>
             ) : null}
 
             {/* Description quote */}
             <div className="text-xs text-[#68716A] bg-[#ECEAE2]/30 p-3 rounded border border-[#DCDDD4]">
-              <strong className="text-[#252C29]">Original Citizen Report: </strong>
+              <strong className="text-[#252C29]">{t('track.originalReport')} </strong>
               <span>{complaint.description}</span>
             </div>
           </div>
 
           {/* Chronological Audit Timeline */}
           <Card
-            title="Public Service Progress Timeline"
-            subtitle="Verified chronological events logged by municipal dispatchers and inspectors"
+            title={t('track.timelineTitle')}
+            subtitle={t('track.timelineSubtitle')}
           >
             <div className="relative pl-6 space-y-6 before:absolute before:left-2 before:top-2 before:bottom-2 before:w-0.5 before:bg-[#DCDDD4]">
               {history.map((event, idx) => {

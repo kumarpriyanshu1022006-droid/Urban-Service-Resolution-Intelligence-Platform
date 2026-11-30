@@ -73,7 +73,7 @@ def run_tests():
     # Verify DSNY officer can identify or filter tasks
     dsny_complaint = None
     for c in complaints:
-        if c.get("assigned_department") == "DSNY" or c.get("department") == "DSNY":
+        if (c.get("assigned_department") == "DSNY" or c.get("department") == "DSNY") and c.get("status") in ("Submitted", "Assigned", "In Progress"):
             dsny_complaint = c
             break
             
@@ -98,6 +98,12 @@ def run_tests():
                     headers=dsny_headers)
 
     print(f"[PASS] Target complaint identified and assigned to DSNY staff: {target_complaint_ref}")
+    _conn_b = sqlite3.connect(test_db)
+    baseline_after_count = _conn_b.execute(
+        "SELECT COUNT(*) FROM complaint_evidence WHERE complaint_id = (SELECT id FROM complaints WHERE reference_no = ?) AND evidence_stage = 'WORKER_AFTER'",
+        (target_complaint_ref,),
+    ).fetchone()[0]
+    _conn_b.close()
 
     # 4. Unauthorized staff cannot upload evidence to this complaint
     img1 = build_test_image("green")
@@ -169,8 +175,8 @@ def run_tests():
     assert abs(row[4] - 4.8) < 1e-4
     assert "Illegal commercial dumping" in row[5]
     
-    cur.execute("SELECT COUNT(*) FROM complaint_evidence WHERE complaint_id = ?", (target_comp_id,))
-    assert cur.fetchone()[0] == 2
+    cur.execute("SELECT COUNT(*) FROM complaint_evidence WHERE complaint_id = ? AND evidence_stage = 'WORKER_AFTER'", (target_comp_id,))
+    assert cur.fetchone()[0] == baseline_after_count + 2
     conn.close()
     print("[PASS] Database columns and evidence count verified.")
 
@@ -203,7 +209,7 @@ def run_tests():
     
     # Check history timeline for rejection
     history_entries = complaint_detail.get("history", [])
-    rejection_entry = next((h for h in history_entries if h.get("action") == "Resolution Rejected"), None)
+    rejection_entry = next((h for h in reversed(history_entries) if h.get("action") == "Resolution Rejected"), None)
     assert rejection_entry is not None, "Rejection entry missing from complaint history"
     assert rejection_reason in (rejection_entry.get("comment") or ""), f"Rejection reason missing: {rejection_entry}"
     print(f"[PASS] Staff can view admin rework notice in case detail: '{rejection_entry['comment']}'.")
@@ -212,9 +218,9 @@ def run_tests():
     ev_list_resp = client.get(f"/api/operations/complaints/{target_complaint_ref}/evidence", headers=dsny_headers)
     assert ev_list_resp.status_code == 200
     ev_data = ev_list_resp.json()
-    ev_records = ev_data.get("evidence", [])
-    assert len(ev_records) == 2, f"Expected 2 preserved evidence items, got {len(ev_records)}"
-    for item in ev_records:
+    ev_records = ev_data.get("after_evidence", ev_data.get("evidence", []))
+    assert len(ev_records) == baseline_after_count + 2, f"Expected {baseline_after_count + 2} preserved evidence items, got {len(ev_records)}"
+    for item in ev_records[-2:]:
         # Ensure file path is NOT exposed in metadata
         assert "storage_path" not in item
         assert "file_path" not in item
@@ -231,9 +237,13 @@ def run_tests():
         'Content-Disposition: form-data; name="work_notes"\r\n\r\n'
         "Curb line thoroughly re-swept and power washed. Full blockfront clear of all debris.\r\n"
         f"--{boundary}\r\n"
-        'Content-Disposition: form-data; name="photos"; filename="resubmission.jpg"\r\n'
+        'Content-Disposition: form-data; name="photos"; filename="resubmission1.jpg"\r\n'
         "Content-Type: image/jpeg\r\n\r\n"
-    ).encode("utf-8") + build_test_image("magenta") + f"\r\n--{boundary}--\r\n".encode("utf-8")
+    ).encode("utf-8") + build_test_image("magenta") + (
+        f"\r\n--{boundary}\r\n"
+        'Content-Disposition: form-data; name="photos"; filename="resubmission2.jpg"\r\n'
+        "Content-Type: image/jpeg\r\n\r\n"
+    ).encode("utf-8") + build_test_image("yellow") + f"\r\n--{boundary}--\r\n".encode("utf-8")
 
     resubmit_resp = client.post(
         f"/api/operations/complaints/{target_complaint_ref}/evidence",

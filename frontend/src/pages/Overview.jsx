@@ -13,6 +13,7 @@ import {
 import Card from '../components/ui/Card';
 import StatCard from '../components/ui/StatCard';
 import Badge from '../components/ui/Badge';
+import SectionHeader from '../components/ui/SectionHeader';
 import Button from '../components/ui/Button';
 import Notice from '../components/ui/Notice';
 import Modal from '../components/ui/Modal';
@@ -26,8 +27,10 @@ import {
 } from '../services/api';
 import { OPERATIONAL_OBSERVATIONS } from '../data/sampleData';
 import { AlertCircle } from 'lucide-react';
+import { useLanguage } from '../i18n';
 
 export default function Overview({ onNavigatePredict, onNavigateComplaints, onSelectComplaintForPredict }) {
+  const { t } = useLanguage();
   const [selectedComplaint, setSelectedComplaint] = useState(null);
 
   // Live historical summary and charts state
@@ -114,38 +117,31 @@ export default function Overview({ onNavigatePredict, onNavigateComplaints, onSe
   return (
     <div className="space-y-6">
       {/* Page Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 pb-2 border-b border-[#DCDDD4]">
-        <div>
-          <span className="text-xs font-semibold uppercase tracking-wider text-[#68716A]">
-            Operational Workspace
-          </span>
-          <h1 className="text-2xl sm:text-3xl font-serif font-normal text-[#252C29] mt-0.5">
-            Operations overview
-          </h1>
-          <p className="text-xs sm:text-sm text-[#68716A] mt-1">
-            Verified turnaround distributions and incoming service request velocity.
-          </p>
-        </div>
-
-        <div className="flex items-center gap-3">
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={onNavigateComplaints}
-            icon={FileSpreadsheet}
-          >
-            Complaints Workspace
-          </Button>
-          <Button
-            variant="primary"
-            size="sm"
-            onClick={onNavigatePredict}
-            icon={ArrowRight}
-          >
-            Estimate New Request
-          </Button>
-        </div>
-      </div>
+      <SectionHeader
+        index="13"
+        title={t('overview.title')}
+        subtitle={t('overview.subtitle')}
+        action={
+          <div className="flex items-center gap-3">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={onNavigateComplaints}
+              icon={FileSpreadsheet}
+            >
+              {t('nav.historicalArchive')}
+            </Button>
+            <Button
+              variant="primary"
+              size="sm"
+              onClick={onNavigatePredict}
+              icon={ArrowRight}
+            >
+              {t('nav.resolutionEstimator')}
+            </Button>
+          </div>
+        }
+      />
 
       {/* Backend Error Banner */}
       {error && (

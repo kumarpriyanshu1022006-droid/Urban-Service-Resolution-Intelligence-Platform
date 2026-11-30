@@ -13,6 +13,7 @@ import {
 import Card from '../components/ui/Card';
 import Badge from '../components/ui/Badge';
 import Button from '../components/ui/Button';
+import SectionHeader from '../components/ui/SectionHeader';
 import Notice from '../components/ui/Notice';
 import Modal from '../components/ui/Modal';
 import {
@@ -20,8 +21,10 @@ import {
   fetchHistoricalFilters,
   fetchHistoricalComplaintDetail
 } from '../services/api';
+import { useLanguage } from '../i18n';
 
 export default function Complaints({ onSelectComplaintForPredict }) {
+  const { t } = useLanguage();
   const [complaints, setComplaints] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
@@ -180,22 +183,12 @@ export default function Complaints({ onSelectComplaintForPredict }) {
   return (
     <div className="space-y-6">
       {/* Page Header */}
-      <div className="pb-2 border-b border-[#DCDDD4]">
-        <div className="flex flex-col sm:flex-row sm:items-baseline sm:justify-between gap-1">
-          <div>
-            <span className="text-xs font-semibold uppercase tracking-wider text-[#68716A]">
-              Historical Service Records & Triage
-            </span>
-            <h1 className="text-2xl sm:text-3xl font-serif font-normal text-[#252C29] mt-0.5">
-              Complaints workspace
-            </h1>
-          </div>
-          <Badge variant="muted">Bounded Scan Window: 50,000 Records</Badge>
-        </div>
-        <p className="text-xs sm:text-sm text-[#68716A] mt-1">
-          Review, filter, and inspect verified municipal service requests streamed from the historical dataset. Results and match counts apply to the bounded scan window.
-        </p>
-      </div>
+      <SectionHeader
+        index="10"
+        title={t('historicalComplaints.title')}
+        subtitle={t('historicalComplaints.subtitle')}
+        action={<Badge variant="muted">Bounded Scan Window: 50,000 Records</Badge>}
+      />
 
       {/* Explicit Bounded Window Disclosure Notice */}
       <Notice variant="info" title="Historical Dataset Disclosure (Bounded Scan Window)">
@@ -224,7 +217,7 @@ export default function Complaints({ onSelectComplaintForPredict }) {
             <Search className="w-4 h-4 text-[#68716A] absolute left-3 top-2.5" />
             <input
               type="text"
-              placeholder="Search ID, type, ZIP..."
+              placeholder={t('historicalComplaints.searchPlaceholder')}
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
               className="w-full text-xs pl-9 pr-3 py-2 bg-white border border-[#DCDDD4] rounded-md focus:border-[#254A40] focus:ring-1 focus:ring-[#254A40] text-[#252C29]"

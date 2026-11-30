@@ -13,22 +13,23 @@ export default function Button({
   className = '',
   ...props
 }) {
-  const baseClasses = 'inline-flex items-center justify-center font-medium rounded-md transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer select-none';
+  const baseClasses = 'inline-flex items-center justify-center font-medium rounded-[4px] transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer select-none';
 
   const sizeClasses = {
-    sm: 'text-xs px-3 py-1.5 gap-1.5',
-    md: 'text-sm px-4 py-2 gap-2',
-    lg: 'text-base px-5 py-2.5 gap-2.5',
-  }[size] || 'text-sm px-4 py-2 gap-2';
+    xs: 'text-xs px-2.5 py-1.5 min-h-[36px] sm:min-h-[32px] gap-1',
+    sm: 'text-xs px-3.5 py-2 min-h-[40px] sm:min-h-[36px] gap-1.5',
+    md: 'text-sm px-4 py-2.5 min-h-[44px] gap-2',
+    lg: 'text-base px-5 py-3 min-h-[48px] gap-2.5',
+  }[size] || 'text-sm px-4 py-2.5 min-h-[44px] gap-2';
 
   const variantClasses = {
-    primary: 'bg-[#254A40] text-white hover:bg-[#19352E] focus-visible:outline-[#254A40] shadow-xs active:bg-[#152c26]',
-    secondary: 'bg-[#A85D3B] text-white hover:bg-[#924f31] focus-visible:outline-[#A85D3B] shadow-xs',
-    accent: 'bg-[#C59A52] text-white hover:bg-[#b08845] focus-visible:outline-[#C59A52]',
-    outline: 'border border-[#DCDDD4] bg-white text-[#252C29] hover:bg-[#ECEAE2] hover:border-[#C4C5B9] focus-visible:outline-[#254A40]',
-    ghost: 'text-[#252C29] hover:bg-[#ECEAE2] focus-visible:outline-[#254A40]',
-    danger: 'bg-[#B4483E] text-white hover:bg-[#9a3d34] focus-visible:outline-[#B4483E]',
-  }[variant] || 'bg-[#254A40] text-white hover:bg-[#19352E]';
+    primary: 'bg-[var(--survey-green)] text-white hover:bg-[var(--survey-green-ink)] focus-visible:outline-[var(--survey-green)]',
+    secondary: 'bg-[#8A5A00] text-white hover:bg-[#704900] focus-visible:outline-[#8A5A00]',
+    accent: 'bg-[var(--slate-blue)] text-white hover:bg-[#174A5F] focus-visible:outline-[var(--slate-blue)]',
+    outline: 'border border-[var(--rule)] bg-[var(--sheet)] text-[var(--ink)] hover:bg-[var(--paper)] hover:border-[var(--ink-2)] focus-visible:outline-[var(--survey-green)]',
+    ghost: 'text-[var(--ink)] hover:bg-[var(--paper)] focus-visible:outline-[var(--survey-green)]',
+    danger: 'bg-[var(--brick)] text-white hover:bg-[#963620] focus-visible:outline-[var(--brick)]',
+  }[variant] || 'bg-[var(--survey-green)] text-white hover:bg-[var(--survey-green-ink)]';
 
   return (
     <button

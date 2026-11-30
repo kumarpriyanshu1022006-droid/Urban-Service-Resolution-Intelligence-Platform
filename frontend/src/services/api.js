@@ -232,9 +232,28 @@ function formatApiError(error) {
  * --------------------------------------------------
  */
 
-export async function loginUser(email, password) {
+export async function loginUser(email, password, rememberMe = true) {
   try {
-    const res = await apiClient.post('/api/operations/auth/login', { email, password });
+    const res = await apiClient.post('/api/operations/auth/login', {
+      email,
+      password,
+      remember_me: rememberMe,
+    });
+    if (res.data?.token) {
+      localStorage.setItem('civic_auth_token', res.data.token);
+    }
+    return { success: true, data: res.data };
+  } catch (error) {
+    return { success: false, error: formatApiError(error) };
+  }
+}
+
+export async function changeOwnPassword(currentPassword, newPassword) {
+  try {
+    const res = await apiClient.post('/api/operations/auth/change-password', {
+      current_password: currentPassword,
+      new_password: newPassword,
+    });
     if (res.data?.token) {
       localStorage.setItem('civic_auth_token', res.data.token);
     }
@@ -265,10 +284,233 @@ export async function fetchCurrentUser() {
   }
 }
 
-export async function fetchDepartments() {
+export async function fetchDepartments(options = {}) {
   try {
-    const res = await apiClient.get('/api/operations/departments');
+    const params = {};
+    if (options.activeOnly) params.active_only = true;
+    if (options.status && options.status !== 'ALL') params.status = options.status;
+    if (options.search && options.search.trim()) params.search = options.search.trim();
+    const res = await apiClient.get('/api/operations/departments', { params });
     return { success: true, data: res.data?.departments || [] };
+  } catch (error) {
+    return { success: false, error: formatApiError(error) };
+  }
+}
+
+export async function fetchDepartmentDetail(departmentId) {
+  try {
+    const res = await apiClient.get(`/api/operations/admin/departments/${departmentId}`);
+    return { success: true, data: res.data };
+  } catch (error) {
+    return { success: false, error: formatApiError(error) };
+  }
+}
+
+export async function createDepartment(payload) {
+  try {
+    const res = await apiClient.post('/api/operations/admin/departments', payload);
+    return { success: true, data: res.data };
+  } catch (error) {
+    return { success: false, error: formatApiError(error) };
+  }
+}
+
+export async function updateDepartment(departmentId, payload) {
+  try {
+    const res = await apiClient.put(`/api/operations/admin/departments/${departmentId}`, payload);
+    return { success: true, data: res.data };
+  } catch (error) {
+    return { success: false, error: formatApiError(error) };
+  }
+}
+
+export async function updateDepartmentStatus(departmentId, status) {
+  try {
+    const res = await apiClient.patch(`/api/operations/admin/departments/${departmentId}/status`, { status });
+    return { success: true, data: res.data };
+  } catch (error) {
+    return { success: false, error: formatApiError(error) };
+  }
+}
+
+export async function fetchAdminWorkers(department) {
+  try {
+    const params = department && department !== 'ALL' ? { department } : {};
+    const res = await apiClient.get('/api/operations/admin/workers', { params });
+    return { success: true, data: res.data };
+  } catch (error) {
+    return { success: false, error: formatApiError(error) };
+  }
+}
+
+export async function assignWorkerDepartment(workerId, departmentCode) {
+  try {
+    const res = await apiClient.post(`/api/operations/admin/workers/${workerId}/department`, {
+      department_code: departmentCode,
+    });
+    return { success: true, data: res.data };
+  } catch (error) {
+    return { success: false, error: formatApiError(error) };
+  }
+}
+
+export async function fetchCategoryMappings() {
+  try {
+    const res = await apiClient.get('/api/operations/categories/mappings');
+    return { success: true, data: res.data?.mappings || [] };
+  } catch (error) {
+    return { success: false, error: formatApiError(error) };
+  }
+}
+
+export async function fetchAvailableCategories() {
+  try {
+    const res = await apiClient.get('/api/operations/categories/available');
+    return { success: true, data: res.data?.categories || [], availableCount: res.data?.available_count ?? 0 };
+  } catch (error) {
+    return { success: false, error: formatApiError(error) };
+  }
+}
+
+export async function fetchAdminOverview() {
+  try {
+    const res = await apiClient.get('/api/operations/admin/overview');
+    return { success: true, data: res.data };
+  } catch (error) {
+    return { success: false, error: formatApiError(error) };
+  }
+}
+
+export async function fetchAdminCitizens(options = {}) {
+  try {
+    const params = {};
+    if (options.search && options.search.trim()) params.search = options.search.trim();
+    if (options.status && options.status !== 'ALL') params.status = options.status;
+    const res = await apiClient.get('/api/operations/admin/citizens', { params });
+    return { success: true, data: res.data?.citizens || [] };
+  } catch (error) {
+    return { success: false, error: formatApiError(error) };
+  }
+}
+
+export async function fetchAdminCitizenDetail(citizenId) {
+  try {
+    const res = await apiClient.get(`/api/operations/admin/citizens/${citizenId}`);
+    return { success: true, data: res.data };
+  } catch (error) {
+    return { success: false, error: formatApiError(error) };
+  }
+}
+
+export async function updateCitizenStatus(citizenId, isActive) {
+  try {
+    const res = await apiClient.patch(`/api/operations/admin/citizens/${citizenId}/status`, { is_active: isActive });
+    return { success: true, data: res.data };
+  } catch (error) {
+    return { success: false, error: formatApiError(error) };
+  }
+}
+
+export async function resetCitizenPassword(citizenId) {
+  try {
+    const res = await apiClient.post(`/api/operations/admin/citizens/${citizenId}/reset-password`);
+    return { success: true, data: res.data };
+  } catch (error) {
+    return { success: false, error: formatApiError(error) };
+  }
+}
+
+export async function createStaffWorker(payload) {
+  try {
+    const res = await apiClient.post('/api/operations/admin/workers', payload);
+    return { success: true, data: res.data };
+  } catch (error) {
+    return { success: false, error: formatApiError(error) };
+  }
+}
+
+export async function updateStaffWorker(workerId, payload) {
+  try {
+    const res = await apiClient.put(`/api/operations/admin/workers/${workerId}`, payload);
+    return { success: true, data: res.data };
+  } catch (error) {
+    return { success: false, error: formatApiError(error) };
+  }
+}
+
+export async function updateStaffWorkerStatus(workerId, isActive) {
+  try {
+    const res = await apiClient.patch(`/api/operations/admin/workers/${workerId}/status`, { is_active: isActive });
+    return { success: true, data: res.data };
+  } catch (error) {
+    return { success: false, error: formatApiError(error) };
+  }
+}
+
+export async function resetStaffWorkerPassword(workerId) {
+  try {
+    const res = await apiClient.post(`/api/operations/admin/workers/${workerId}/reset-password`);
+    return { success: true, data: res.data };
+  } catch (error) {
+    return { success: false, error: formatApiError(error) };
+  }
+}
+
+export async function fetchAdminAccount() {
+  try {
+    const res = await apiClient.get('/api/operations/admin/account');
+    return { success: true, data: res.data };
+  } catch (error) {
+    return { success: false, error: formatApiError(error) };
+  }
+}
+
+export async function updateAdminEmail(currentPassword, newEmail) {
+  try {
+    const res = await apiClient.put('/api/operations/admin/account/email', {
+      current_password: currentPassword,
+      new_email: newEmail,
+    });
+    if (res.data?.token) {
+      localStorage.setItem('civic_auth_token', res.data.token);
+    }
+    return { success: true, data: res.data };
+  } catch (error) {
+    return { success: false, error: formatApiError(error) };
+  }
+}
+
+export async function updateAdminPassword(currentPassword, newPassword) {
+  try {
+    const res = await apiClient.put('/api/operations/admin/account/password', {
+      current_password: currentPassword,
+      new_password: newPassword,
+    });
+    if (res.data?.token) {
+      localStorage.setItem('civic_auth_token', res.data.token);
+    }
+    return { success: true, data: res.data };
+  } catch (error) {
+    return { success: false, error: formatApiError(error) };
+  }
+}
+
+export async function adminLogoutAllSessions() {
+  try {
+    const res = await apiClient.post('/api/operations/admin/account/logout-all');
+    return { success: true, data: res.data };
+  } catch (error) {
+    return { success: false, error: formatApiError(error) };
+  }
+}
+
+export async function updateCategoryMapping(categoryName, departmentCode) {
+  try {
+    const res = await apiClient.put('/api/operations/admin/categories/mappings', {
+      category_name: categoryName,
+      department_code: departmentCode || null,
+    });
+    return { success: true, data: res.data };
   } catch (error) {
     return { success: false, error: formatApiError(error) };
   }
@@ -443,16 +685,74 @@ export async function reviewDuplicateCandidate(id, payload) {
 }
 
 /**
+ * Atomic Citizen Complaint + Mandatory 2–5 BEFORE Photos Submission
+ * POST /api/operations/complaints/submit-with-evidence
+ */
+export async function submitOperationalComplaintWithEvidence(formData, onUploadProgress) {
+  try {
+    const res = await apiClient.post('/api/operations/complaints/submit-with-evidence', formData, {
+      headers: {
+        'Content-Type': 'multipart/form-data',
+      },
+      onUploadProgress: onUploadProgress
+        ? (evt) => {
+            if (evt.total) {
+              onUploadProgress(Math.round((evt.loaded * 100) / evt.total));
+            }
+          }
+        : undefined,
+    });
+    return { success: true, data: res.data };
+  } catch (error) {
+    return { success: false, error: formatApiError(error) };
+  }
+}
+
+/**
+ * Citizen BEFORE Evidence Upload: POST /api/operations/complaints/{referenceNo}/citizen-evidence
+ * @param {string} referenceNo
+ * @param {FormData} formData
+ * @param {Function} [onUploadProgress]
+ */
+export async function uploadCitizenEvidence(referenceNo, formData, onUploadProgress) {
+  try {
+    const res = await apiClient.post(`/api/operations/complaints/${referenceNo}/citizen-evidence`, formData, {
+      headers: {
+        'Content-Type': 'multipart/form-data',
+      },
+      onUploadProgress: onUploadProgress
+        ? (evt) => {
+            if (evt.total) {
+              onUploadProgress(Math.round((evt.loaded * 100) / evt.total));
+            }
+          }
+        : undefined,
+    });
+    return { success: true, data: res.data };
+  } catch (error) {
+    return { success: false, error: formatApiError(error) };
+  }
+}
+
+/**
  * Phase 3: Staff upload completion evidence (multipart/form-data)
  * @param {string} referenceNo
  * @param {FormData} formData
+ * @param {Function} [onUploadProgress]
  */
-export async function uploadCompletionEvidence(referenceNo, formData) {
+export async function uploadCompletionEvidence(referenceNo, formData, onUploadProgress) {
   try {
     const res = await apiClient.post(`/api/operations/complaints/${referenceNo}/evidence`, formData, {
       headers: {
         'Content-Type': 'multipart/form-data',
       },
+      onUploadProgress: onUploadProgress
+        ? (evt) => {
+            if (evt.total) {
+              onUploadProgress(Math.round((evt.loaded * 100) / evt.total));
+            }
+          }
+        : undefined,
     });
     return { success: true, data: res.data };
   } catch (error) {
@@ -497,6 +797,436 @@ export async function fetchEvidenceImageBlob(evidenceId) {
 export async function verifyComplaintResolution(referenceNo, payload) {
   try {
     const res = await apiClient.post(`/api/operations/complaints/${referenceNo}/verify`, payload);
+    return { success: true, data: res.data };
+  } catch (error) {
+    return { success: false, error: formatApiError(error) };
+  }
+}
+
+export async function fetchGeolocationConfig() {
+  try {
+    const res = await apiClient.get('/api/operations/config/geolocation');
+    return { success: true, data: res.data };
+  } catch (error) {
+    return { success: false, error: formatApiError(error) };
+  }
+}
+
+// ==================================================
+// CIVIC REWARDS, DUAL LEADERBOARDS & RECOGNITION APIs
+// ==================================================
+
+export async function fetchMyRewardAccount() {
+  try {
+    const res = await apiClient.get('/api/rewards/me');
+    return { success: true, data: res.data };
+  } catch (error) {
+    return { success: false, error: formatApiError(error) };
+  }
+}
+
+export async function updateMyRewardPrivacy(payload) {
+  try {
+    const res = await apiClient.patch('/api/rewards/me/privacy', payload);
+    return { success: true, data: res.data };
+  } catch (error) {
+    return { success: false, error: formatApiError(error) };
+  }
+}
+
+export async function fetchMyPointsHistory(params = {}) {
+  try {
+    const res = await apiClient.get('/api/rewards/me/history', { params });
+    return { success: true, data: res.data };
+  } catch (error) {
+    return { success: false, error: formatApiError(error) };
+  }
+}
+
+export async function fetchMyBadges() {
+  try {
+    const res = await apiClient.get('/api/rewards/me/badges');
+    return { success: true, data: res.data };
+  } catch (error) {
+    return { success: false, error: formatApiError(error) };
+  }
+}
+
+export async function fetchMyRecognitions() {
+  try {
+    const res = await apiClient.get('/api/rewards/me/recognitions');
+    return { success: true, data: res.data };
+  } catch (error) {
+    return { success: false, error: formatApiError(error) };
+  }
+}
+
+export async function fetchLeaderboardPeriods() {
+  try {
+    const res = await apiClient.get('/api/rewards/leaderboards/periods');
+    return { success: true, data: res.data };
+  } catch (error) {
+    return { success: false, error: formatApiError(error) };
+  }
+}
+
+export async function fetchDualLeaderboard(params = {}) {
+  try {
+    const res = await apiClient.get('/api/rewards/leaderboards', { params });
+    return { success: true, data: res.data };
+  } catch (error) {
+    return { success: false, error: formatApiError(error) };
+  }
+}
+
+export async function downloadRecognitionCertificate(certificateNo) {
+  try {
+    const res = await apiClient.get(`/api/rewards/certificates/${certificateNo}/download`, {
+      responseType: 'blob'
+    });
+    const url = URL.createObjectURL(res.data);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${certificateNo}.html`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    return { success: true };
+  } catch (error) {
+    return { success: false, error: formatApiError(error) };
+  }
+}
+
+export async function fetchAdminRewardConfig() {
+  try {
+    const res = await apiClient.get('/api/rewards/admin/config');
+    return { success: true, data: res.data };
+  } catch (error) {
+    return { success: false, error: formatApiError(error) };
+  }
+}
+
+export async function updateAdminRewardConfig(payload) {
+  try {
+    const res = await apiClient.put('/api/rewards/admin/config', payload);
+    return { success: true, data: res.data };
+  } catch (error) {
+    return { success: false, error: formatApiError(error) };
+  }
+}
+
+export async function fetchAdminRewardTransactions(params = {}) {
+  try {
+    const res = await apiClient.get('/api/rewards/admin/transactions', { params });
+    return { success: true, data: res.data };
+  } catch (error) {
+    return { success: false, error: formatApiError(error) };
+  }
+}
+
+export async function createAdminManualAdjustment(payload) {
+  try {
+    const res = await apiClient.post('/api/rewards/admin/adjustments', payload);
+    return { success: true, data: res.data };
+  } catch (error) {
+    return { success: false, error: formatApiError(error) };
+  }
+}
+
+export async function fetchAdminSuspiciousAccounts() {
+  try {
+    const res = await apiClient.get('/api/rewards/admin/suspicious');
+    return { success: true, data: res.data };
+  } catch (error) {
+    return { success: false, error: formatApiError(error) };
+  }
+}
+
+export async function resolveAdminSuspiciousAccount(citizenId, note) {
+  try {
+    const res = await apiClient.post(`/api/rewards/admin/suspicious/${citizenId}/resolve`, null, {
+      params: { note }
+    });
+    return { success: true, data: res.data };
+  } catch (error) {
+    return { success: false, error: formatApiError(error) };
+  }
+}
+
+export async function fetchAdminBadges() {
+  try {
+    const res = await apiClient.get('/api/rewards/admin/badges');
+    return { success: true, data: res.data };
+  } catch (error) {
+    return { success: false, error: formatApiError(error) };
+  }
+}
+
+export async function updateAdminBadge(badgeId, payload) {
+  try {
+    const res = await apiClient.patch(`/api/rewards/admin/badges/${badgeId}`, payload);
+    return { success: true, data: res.data };
+  } catch (error) {
+    return { success: false, error: formatApiError(error) };
+  }
+}
+
+export async function fetchAdminLeaderboardInsights(period = 'ALL_TIME') {
+  try {
+    const res = await apiClient.get('/api/rewards/admin/insights', { params: { period } });
+    return { success: true, data: res.data };
+  } catch (error) {
+    return { success: false, error: formatApiError(error) };
+  }
+}
+
+export async function fetchAdminRecognitions(status) {
+  try {
+    const res = await apiClient.get('/api/rewards/admin/recognitions', {
+      params: status ? { status } : {}
+    });
+    return { success: true, data: res.data };
+  } catch (error) {
+    return { success: false, error: formatApiError(error) };
+  }
+}
+
+export async function createAdminRecognition(payload) {
+  try {
+    const res = await apiClient.post('/api/rewards/admin/recognitions', payload);
+    return { success: true, data: res.data };
+  } catch (error) {
+    return { success: false, error: formatApiError(error) };
+  }
+}
+
+export async function updateAdminRecognitionStatus(awardId, payload) {
+  try {
+    const res = await apiClient.patch(`/api/rewards/admin/recognitions/${awardId}`, payload);
+    return { success: true, data: res.data };
+  } catch (error) {
+    return { success: false, error: formatApiError(error) };
+  }
+}
+
+// ============================================================================
+// OTP Recovery & Department Account Management
+// ============================================================================
+
+export async function requestOtpReset(email) {
+  try {
+    const res = await apiClient.post('/api/operations/auth/forgot-password/request', { email });
+    return { success: true, data: res.data };
+  } catch (error) {
+    return { success: false, error: formatApiError(error) };
+  }
+}
+
+export async function verifyOtpCode(email, otp) {
+  try {
+    const res = await apiClient.post('/api/operations/auth/forgot-password/verify', { email, otp });
+    return { success: true, data: res.data };
+  } catch (error) {
+    return { success: false, error: formatApiError(error) };
+  }
+}
+
+export async function resetPasswordWithOtp(resetToken, newPassword) {
+  try {
+    const res = await apiClient.post('/api/operations/auth/forgot-password/reset', {
+      reset_token: resetToken,
+      new_password: newPassword,
+    });
+    return { success: true, data: res.data };
+  } catch (error) {
+    return { success: false, error: formatApiError(error) };
+  }
+}
+
+export async function fetchDepartmentAccounts() {
+  try {
+    const res = await apiClient.get('/api/operations/admin/department-accounts');
+    return { success: true, data: res.data };
+  } catch (error) {
+    return { success: false, error: formatApiError(error) };
+  }
+}
+
+export async function createDepartmentAccount(departmentId, loginEmail) {
+  try {
+    const res = await apiClient.post('/api/operations/admin/department-accounts', {
+      department_id: departmentId,
+      login_email: loginEmail,
+    });
+    return { success: true, data: res.data };
+  } catch (error) {
+    return { success: false, error: formatApiError(error) };
+  }
+}
+
+export async function updateDepartmentAccountEmail(departmentId, loginEmail) {
+  try {
+    const res = await apiClient.put(`/api/operations/admin/department-accounts/${departmentId}/email`, {
+      login_email: loginEmail,
+    });
+    return { success: true, data: res.data };
+  } catch (error) {
+    return { success: false, error: formatApiError(error) };
+  }
+}
+
+export async function resetDepartmentAccountPassword(departmentId) {
+  try {
+    const res = await apiClient.post(`/api/operations/admin/department-accounts/${departmentId}/reset-password`);
+    return { success: true, data: res.data };
+  } catch (error) {
+    return { success: false, error: formatApiError(error) };
+  }
+}
+
+export async function resendDepartmentInvite(departmentId) {
+  try {
+    const res = await apiClient.post(`/api/operations/admin/department-accounts/${departmentId}/resend-invite`);
+    return { success: true, data: res.data };
+  } catch (error) {
+    return { success: false, error: formatApiError(error) };
+  }
+}
+
+export async function updateDepartmentAccountStatus(departmentId, isActive) {
+  try {
+    const res = await apiClient.patch(`/api/operations/admin/department-accounts/${departmentId}/status`, {
+      is_active: isActive,
+    });
+    return { success: true, data: res.data };
+  } catch (error) {
+    return { success: false, error: formatApiError(error) };
+  }
+}
+
+// ============================================================================
+// Platform Owner / Super Admin APIs
+// ============================================================================
+
+export async function fetchOwnerOverview() {
+  try {
+    const res = await apiClient.get('/api/operations/owner/overview');
+    return { success: true, data: res.data };
+  } catch (error) {
+    return { success: false, error: formatApiError(error) };
+  }
+}
+
+export async function fetchOwnerAdmins() {
+  try {
+    const res = await apiClient.get('/api/operations/owner/admins');
+    return { success: true, data: res.data?.admins || [] };
+  } catch (error) {
+    return { success: false, error: formatApiError(error) };
+  }
+}
+
+export async function createOwnerAdmin(payload) {
+  try {
+    const res = await apiClient.post('/api/operations/owner/admins', payload);
+    return { success: true, data: res.data };
+  } catch (error) {
+    return { success: false, error: formatApiError(error) };
+  }
+}
+
+export async function updateOwnerAdmin(adminId, payload) {
+  try {
+    const res = await apiClient.put(`/api/operations/owner/admins/${adminId}`, payload);
+    return { success: true, data: res.data };
+  } catch (error) {
+    return { success: false, error: formatApiError(error) };
+  }
+}
+
+export async function toggleOwnerAdminStatus(adminId, isActive) {
+  try {
+    const res = await apiClient.patch(`/api/operations/owner/admins/${adminId}/status`, {
+      is_active: isActive,
+    });
+    return { success: true, data: res.data };
+  } catch (error) {
+    return { success: false, error: formatApiError(error) };
+  }
+}
+
+export async function resetOwnerAdminPassword(adminId) {
+  try {
+    const res = await apiClient.post(`/api/operations/owner/admins/${adminId}/reset-password`);
+    return { success: true, data: res.data };
+  } catch (error) {
+    return { success: false, error: formatApiError(error) };
+  }
+}
+
+export async function fetchOwnerWorkers(department) {
+  try {
+    const params = department && department !== 'ALL' ? { department } : {};
+    const res = await apiClient.get('/api/operations/owner/workers', { params });
+    return { success: true, data: res.data?.workers || [] };
+  } catch (error) {
+    return { success: false, error: formatApiError(error) };
+  }
+}
+
+export async function toggleOwnerWorkerStatus(workerId, isActive) {
+  try {
+    const res = await apiClient.patch(`/api/operations/owner/workers/${workerId}/status`, {
+      is_active: isActive,
+    });
+    return { success: true, data: res.data };
+  } catch (error) {
+    return { success: false, error: formatApiError(error) };
+  }
+}
+
+export async function fetchOwnerAnalytics() {
+  try {
+    const res = await apiClient.get('/api/operations/owner/analytics');
+    return { success: true, data: res.data };
+  } catch (error) {
+    return { success: false, error: formatApiError(error) };
+  }
+}
+
+export async function downloadOwnerCsv(report = 'complaints') {
+  try {
+    const res = await apiClient.get('/api/operations/owner/analytics/export', {
+      params: { report },
+      responseType: 'blob',
+    });
+    const url = window.URL.createObjectURL(new Blob([res.data], { type: 'text/csv;charset=utf-8;' }));
+    const link = document.createElement('a');
+    link.href = url;
+    link.setAttribute('download', report === 'departments' ? 'platform_department_summary.csv' : 'platform_complaints_report.csv');
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.URL.revokeObjectURL(url);
+    return { success: true };
+  } catch (error) {
+    return { success: false, error: formatApiError(error) };
+  }
+}
+
+export async function fetchOwnerSecurityAudit(limit = 50) {
+  try {
+    const res = await apiClient.get('/api/operations/owner/security-audit', { params: { limit } });
+    return { success: true, data: res.data };
+  } catch (error) {
+    return { success: false, error: formatApiError(error) };
+  }
+}
+
+export async function revokeUserSessions(userId) {
+  try {
+    const res = await apiClient.post(`/api/operations/owner/security-audit/revoke-sessions/${userId}`);
     return { success: true, data: res.data };
   } catch (error) {
     return { success: false, error: formatApiError(error) };

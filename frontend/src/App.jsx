@@ -1,23 +1,41 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, Suspense, lazy } from 'react';
 import Sidebar from './components/layout/Sidebar';
 import TopBar from './components/layout/TopBar';
-import Overview from './pages/Overview';
-import PredictResolution from './pages/PredictResolution';
-import Complaints from './pages/Complaints';
-import Analytics from './pages/Analytics';
-import ModelInformation from './pages/ModelInformation';
 import LandingPage from './pages/LandingPage';
+import { SkeletonList } from './components/ui/Skeleton';
+import ForcePasswordChangeModal from './components/ui/ForcePasswordChangeModal';
 
-// Operational Platform Pages
-import CitizenDashboard from './pages/CitizenDashboard';
-import SubmitComplaint from './pages/SubmitComplaint';
-import ComplaintTracking from './pages/ComplaintTracking';
-import StaffWorkspace from './pages/StaffWorkspace';
-import AdminDashboard from './pages/AdminDashboard';
-import OperationalAnalytics from './pages/OperationalAnalytics';
+const Overview = lazy(() => import('./pages/Overview'));
+const PredictResolution = lazy(() => import('./pages/PredictResolution'));
+const Complaints = lazy(() => import('./pages/Complaints'));
+const Analytics = lazy(() => import('./pages/Analytics'));
+const ModelInformation = lazy(() => import('./pages/ModelInformation'));
+
+// Operational Platform Pages (lazy-loaded per role/route)
+const CitizenDashboard = lazy(() => import('./pages/CitizenDashboard'));
+const SubmitComplaint = lazy(() => import('./pages/SubmitComplaint'));
+const ComplaintTracking = lazy(() => import('./pages/ComplaintTracking'));
+const StaffWorkspace = lazy(() => import('./pages/StaffWorkspace'));
+const DepartmentWorkspace = lazy(() => import('./pages/DepartmentWorkspace'));
+const AdminDashboard = lazy(() => import('./pages/AdminDashboard'));
+const AdminOverview = lazy(() => import('./pages/AdminOverview'));
+const UserAccessManagement = lazy(() => import('./pages/UserAccessManagement'));
+const DepartmentManagement = lazy(() => import('./pages/DepartmentManagement'));
+const DepartmentAccounts = lazy(() => import('./pages/DepartmentAccounts'));
+const AdminAccountSettings = lazy(() => import('./pages/AdminAccountSettings'));
+const OwnerDashboard = lazy(() => import('./pages/OwnerDashboard'));
+const OwnerAdminGovernance = lazy(() => import('./pages/OwnerAdminGovernance'));
+const OwnerWorkers = lazy(() => import('./pages/OwnerWorkers'));
+const OwnerAnalytics = lazy(() => import('./pages/OwnerAnalytics'));
+const OwnerSecurityCenter = lazy(() => import('./pages/OwnerSecurityCenter'));
+const OperationalAnalytics = lazy(() => import('./pages/OperationalAnalytics'));
+const CitizenRewards = lazy(() => import('./pages/CitizenRewards'));
+const AdminRewards = lazy(() => import('./pages/AdminRewards'));
 
 import { AuthProvider, useAuth } from './context/AuthContext';
+import { LanguageProvider, useLanguage } from './i18n';
 import { fetchHealth } from './services/api';
+import { canAccessAdminTab } from './utils/permissions';
 
 const PAGE_META = {
   // Citizen Views
@@ -33,17 +51,57 @@ const PAGE_META = {
     title: 'Track Complaint Status',
     subtitle: 'Live chronological audit timeline and resolution progress',
   },
+  citizen_rewards: {
+    title: 'Civic Rewards & Leaderboards',
+    subtitle: 'Verified contribution points, badges, and city/ward rankings',
+  },
 
-  // Staff Views
+  // Staff & Department Views
   staff_workspace: {
     title: 'Staff Work Queue',
     subtitle: 'Acknowledge assignments, report blockers, and submit completion reports',
+  },
+  department_workspace: {
+    title: 'Department Operations Portal',
+    subtitle: 'Department-scoped complaint queue, field roster, and resolution tracking',
   },
 
   // Admin Views
   admin_dashboard: {
     title: 'Operations Management Console',
     subtitle: 'Dispatch complaints, manage priorities, and verify case closures',
+  },
+  department_management: {
+    title: 'Department Management',
+    subtitle: 'Configure municipal departments, worker associations, and category routing',
+  },
+  department_accounts: {
+    title: 'Department Login Accounts',
+    subtitle: 'Provision department credentials, temporary passwords, and SMTP invites',
+  },
+  owner_dashboard: {
+    title: 'Platform Owner Command Center',
+    subtitle: 'Complete platform oversight across citizens, admins, departments, workers, and complaints',
+  },
+  owner_admins: {
+    title: 'Admin Governance',
+    subtitle: 'Create operational Admins, assign permissions, and manage privileges',
+  },
+  owner_workers: {
+    title: 'Platform Field Workers',
+    subtitle: 'Monitor worker assignments, resolution performance, and evidence compliance',
+  },
+  owner_analytics: {
+    title: 'Platform Analytics & Reports',
+    subtitle: 'Department performance, ageing, borough trends, and CSV exports',
+  },
+  owner_security: {
+    title: 'Security & Audit Center',
+    subtitle: 'Login history, failed attempts, OTP recovery metadata, and audit trails',
+  },
+  admin_rewards: {
+    title: 'Rewards & Recognition Governance',
+    subtitle: 'Configure scoring rules, audit ledgers, and approve civic certificates',
   },
   operational_analytics: {
     title: 'Operational Telemetry & SLA Tracking',
@@ -129,27 +187,136 @@ class TabErrorBoundary extends React.Component {
   }
 }
 
+const ADMIN_ONLY_TABS = new Set([
+  'admin_dashboard',
+  'admin_overview',
+  'user_access_management',
+  'department_management',
+  'department_accounts',
+  'admin_security',
+  'admin_rewards',
+  'operational_analytics',
+  'predict',
+  'historical_complaints',
+  'historical_analytics',
+  'model-info',
+  'overview',
+]);
+
+const SUPER_ADMIN_ONLY_TABS = new Set([
+  'owner_dashboard',
+  'owner_admins',
+  'owner_workers',
+  'owner_analytics',
+  'owner_security',
+]);
+
+const STAFF_ONLY_TABS = new Set(['staff_workspace']);
+const DEPARTMENT_ONLY_TABS = new Set(['department_workspace']);
+const CITIZEN_ONLY_TABS = new Set(['citizen_dashboard', 'submit_complaint', 'citizen_rewards']);
+
+function getDefaultTabForRole(role, user = null) {
+  if (role === 'super_admin') return 'owner_dashboard';
+  if (role === 'admin') {
+    const candidates = [
+      'admin_dashboard',
+      'admin_overview',
+      'user_access_management',
+      'department_management',
+      'department_accounts',
+      'operational_analytics',
+      'admin_security',
+    ];
+    return candidates.find((tab) => canAccessAdminTab(user, tab)) || 'track';
+  }
+  if (role === 'staff') return 'staff_workspace';
+  if (role === 'department') return 'department_workspace';
+  if (role === 'citizen') return 'citizen_dashboard';
+  return 'landing';
+}
+
+function isTabAllowedForRole(tab, role, user = null) {
+  if (!role) {
+    return tab === 'landing';
+  }
+  if (!tab || tab === 'landing' || tab === 'login' || tab === 'register') return false;
+  if (tab === 'track') return true;
+  if (SUPER_ADMIN_ONLY_TABS.has(tab)) return role === 'super_admin';
+  if (ADMIN_ONLY_TABS.has(tab)) {
+    if (role === 'super_admin') return true;
+    if (role === 'admin') return user ? canAccessAdminTab(user, tab) : true;
+    return false;
+  }
+  if (STAFF_ONLY_TABS.has(tab)) return role === 'staff';
+  if (DEPARTMENT_ONLY_TABS.has(tab)) return role === 'department';
+  if (CITIZEN_ONLY_TABS.has(tab)) return role === 'citizen';
+  return false;
+}
+
+function readTabFromHash(role, user = null) {
+  if (typeof window === 'undefined') return getDefaultTabForRole(role, user);
+  const raw = window.location.hash.replace(/^#\/?/, '').split('?')[0].trim();
+  if (!raw || raw === 'login' || raw === 'register') {
+    return getDefaultTabForRole(role, user);
+  }
+  return isTabAllowedForRole(raw, role, user) ? raw : getDefaultTabForRole(role, user);
+}
+
 function MainApp() {
-  const { user, isStaff, isAdmin } = useAuth();
-  const [activeTab, setActiveTab] = useState('citizen_dashboard');
+  const { user, loading: authLoading, isStaff, isDepartment, isAdmin, isSuperAdmin, isCitizen } = useAuth();
+  const hasAdminAccess = isAdmin || isSuperAdmin;
+  const { t } = useLanguage();
+  const [activeTab, setActiveTab] = useState(() => readTabFromHash(user?.role, user));
+  const [initialAuthMode, setInitialAuthMode] = useState(() => {
+    if (typeof window === 'undefined') return null;
+    const raw = window.location.hash.replace(/^#\/?/, '').split('?')[0].trim();
+    return raw === 'login' || raw === 'register' ? raw : null;
+  });
   const [trackingRef, setTrackingRef] = useState(null);
   const [isMobileOpen, setIsMobileOpen] = useState(false);
   const [apiHealth, setApiHealth] = useState({ success: false, loading: true, data: null });
   const [isRefreshingHealth, setIsRefreshingHealth] = useState(false);
   const [prefilledComplaint, setPrefilledComplaint] = useState(null);
 
-  // Sync default tab when user switches persona
+  // Sync tab when user logs in, switches persona, or logs out; wait until authLoading resolves
   useEffect(() => {
-    if (user?.role === 'admin') {
-      setActiveTab('admin_dashboard');
-    } else if (user?.role === 'staff') {
-      setActiveTab('staff_workspace');
-    } else {
-      setActiveTab('citizen_dashboard');
+    if (authLoading) return;
+    const nextTab = readTabFromHash(user?.role, user);
+    setActiveTab(nextTab);
+    if (typeof window !== 'undefined') {
+      const currentHash = window.location.hash.replace(/^#\/?/, '').split('?')[0].trim();
+      if (!user && (currentHash === 'login' || currentHash === 'register')) {
+        setInitialAuthMode(currentHash);
+      } else {
+        setInitialAuthMode(null);
+        window.location.hash = `#/${nextTab}`;
+      }
     }
-  }, [user?.role]);
+  }, [user, authLoading]);
 
-  // Poll backend health
+  useEffect(() => {
+    if (authLoading) return undefined;
+    const onHashChange = () => {
+      const requested = window.location.hash.replace(/^#\/?/, '').split('?')[0].trim();
+      if (!requested) return;
+      if (!user && (requested === 'login' || requested === 'register')) {
+        setActiveTab('landing');
+        setInitialAuthMode(requested);
+        return;
+      }
+      if (isTabAllowedForRole(requested, user?.role, user)) {
+        setActiveTab(requested);
+      } else {
+        const fallback = getDefaultTabForRole(user?.role, user);
+        setActiveTab(fallback);
+        window.location.hash = `#/${fallback}`;
+      }
+    };
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, [user, authLoading]);
+
+  // Poll backend health (Admin diagnostics only)
   const checkBackendHealth = async () => {
     setIsRefreshingHealth(true);
     const result = await fetchHealth();
@@ -163,17 +330,24 @@ function MainApp() {
   };
 
   useEffect(() => {
+    if (!hasAdminAccess) return undefined;
     checkBackendHealth();
     const interval = setInterval(checkBackendHealth, 30000);
     return () => clearInterval(interval);
-  }, []);
+  }, [hasAdminAccess]);
 
-  // Universal navigation callback
+  // Universal role-guarded navigation callback
   const handleNavigate = (tab, param) => {
-    if (tab === 'track' && param) {
+    const targetTab = isTabAllowedForRole(tab, user?.role, user)
+      ? tab
+      : getDefaultTabForRole(user?.role, user);
+    if (targetTab === 'track' && param) {
       setTrackingRef(param);
     }
-    setActiveTab(tab);
+    setActiveTab(targetTab);
+    if (typeof window !== 'undefined') {
+      window.location.hash = `#/${targetTab}`;
+    }
   };
 
   // Bridge from historical complaints to prediction form
@@ -234,21 +408,40 @@ function MainApp() {
     setActiveTab('predict');
   };
 
-  // Full page presentation view
-  if (activeTab === 'landing') {
+  // Prevent rendering restricted dashboards before authentication session resolves
+  if (authLoading) {
     return (
-      <LandingPage
-        onNavigateDashboard={() => setActiveTab(isStaff ? 'staff_workspace' : isAdmin ? 'admin_dashboard' : 'citizen_dashboard')}
-        onNavigatePredict={() => setActiveTab('predict')}
-        apiHealth={apiHealth}
-      />
+      <div className="min-h-screen bg-[var(--paper)] flex items-center justify-center p-6">
+        <div className="max-w-md w-full space-y-3">
+          <SkeletonList rows={3} />
+        </div>
+      </div>
+    );
+  }
+
+  // Public presentation / Landing Page for unauthenticated visitors (completely separate layout)
+  if (!user || activeTab === 'landing') {
+    return (
+      <TabErrorBoundary activeTab="landing">
+        <LandingPage
+          onAuthenticated={(role) => handleNavigate(getDefaultTabForRole(role))}
+          initialAuthMode={initialAuthMode}
+          apiHealth={apiHealth}
+        />
+      </TabErrorBoundary>
     );
   }
 
   const currentMeta = PAGE_META[activeTab] || PAGE_META.citizen_dashboard;
+  const translatedTitle = t(`pageMeta.${activeTab}.title`) !== `pageMeta.${activeTab}.title`
+    ? t(`pageMeta.${activeTab}.title`)
+    : currentMeta.title;
+  const translatedSubtitle = t(`pageMeta.${activeTab}.subtitle`) !== `pageMeta.${activeTab}.subtitle`
+    ? t(`pageMeta.${activeTab}.subtitle`)
+    : currentMeta.subtitle;
 
   return (
-    <div className="min-h-screen bg-[#F5F3ED] flex flex-col font-sans selection:bg-[#254A40]/15 selection:text-[#254A40]">
+    <div className="min-h-screen bg-[var(--paper)] flex flex-col font-sans text-[var(--ink)] selection:bg-[var(--survey-green)]/15 selection:text-[var(--survey-green)]">
       {/* Sidebar navigation */}
       <Sidebar
         activeTab={activeTab}
@@ -259,11 +452,11 @@ function MainApp() {
       />
 
       {/* Main Content Area */}
-      <div className="lg:pl-64 flex flex-col flex-1">
+      <div className="lg:pl-64 flex flex-col flex-1 min-w-0">
         {/* Top utility bar */}
         <TopBar
-          title={currentMeta.title}
-          subtitle={currentMeta.subtitle}
+          title={translatedTitle}
+          subtitle={translatedSubtitle}
           onOpenMobile={() => setIsMobileOpen(true)}
           apiHealth={apiHealth}
           onRefreshHealth={checkBackendHealth}
@@ -272,14 +465,15 @@ function MainApp() {
         />
 
         {/* Workspace body */}
-        <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto">
+        <main className="flex-1 min-w-0 p-4 sm:p-6 lg:p-8 max-w-[1440px] w-full mx-auto survey-enter" key={activeTab}>
           <TabErrorBoundary activeTab={activeTab}>
+            <Suspense fallback={<SkeletonList rows={4} />}>
             {/* Operational Citizen Pages */}
-            {activeTab === 'citizen_dashboard' && (
+            {isCitizen && activeTab === 'citizen_dashboard' && (
               <CitizenDashboard onNavigate={handleNavigate} />
             )}
 
-            {activeTab === 'submit_complaint' && (
+            {isCitizen && activeTab === 'submit_complaint' && (
               <SubmitComplaint onNavigate={handleNavigate} />
             )}
 
@@ -290,82 +484,130 @@ function MainApp() {
               />
             )}
 
-            {/* Operational Staff Workspace */}
-            {activeTab === 'staff_workspace' && (
+            {isCitizen && activeTab === 'citizen_rewards' && <CitizenRewards />}
+
+            {/* Operational Staff & Department Workspaces */}
+            {isStaff && activeTab === 'staff_workspace' && (
               <StaffWorkspace onNavigate={handleNavigate} />
             )}
 
-            {/* Operational Admin Dashboard & Telemetry */}
-            {activeTab === 'admin_dashboard' && (
+            {isDepartment && activeTab === 'department_workspace' && (
+              <DepartmentWorkspace onNavigate={handleNavigate} />
+            )}
+
+            {/* Platform Owner / Super Admin Views */}
+            {isSuperAdmin && activeTab === 'owner_dashboard' && (
+              <OwnerDashboard onNavigate={handleNavigate} />
+            )}
+
+            {isSuperAdmin && activeTab === 'owner_admins' && <OwnerAdminGovernance />}
+
+            {isSuperAdmin && activeTab === 'owner_workers' && <OwnerWorkers />}
+
+            {isSuperAdmin && activeTab === 'owner_analytics' && <OwnerAnalytics />}
+
+            {isSuperAdmin && activeTab === 'owner_security' && <OwnerSecurityCenter />}
+
+            {/* Operational Admin Dashboard & Telemetry (Admin & Super Admin) */}
+            {hasAdminAccess && activeTab === 'admin_dashboard' && (
               <AdminDashboard onNavigate={handleNavigate} />
             )}
 
-            {activeTab === 'operational_analytics' && (
+            {hasAdminAccess && activeTab === 'admin_overview' && (
+              <AdminOverview onNavigate={handleNavigate} />
+            )}
+
+            {hasAdminAccess && activeTab === 'user_access_management' && <UserAccessManagement />}
+
+            {hasAdminAccess && activeTab === 'department_management' && <DepartmentManagement />}
+
+            {hasAdminAccess && activeTab === 'department_accounts' && <DepartmentAccounts />}
+
+            {hasAdminAccess && activeTab === 'admin_security' && <AdminAccountSettings />}
+
+            {hasAdminAccess && activeTab === 'admin_rewards' && <AdminRewards />}
+
+            {hasAdminAccess && activeTab === 'operational_analytics' && (
               <OperationalAnalytics onNavigate={handleNavigate} />
             )}
 
-            {/* Cross-Cutting & Historical ML / DuckDB Views */}
-            {activeTab === 'predict' && (
+            {/* Historical Archive & AI Views (Admin & Super Admin) */}
+            {hasAdminAccess && activeTab === 'predict' && (
               <PredictResolution
                 apiHealth={apiHealth}
                 initialData={prefilledComplaint}
               />
             )}
 
-            {activeTab === 'historical_complaints' && (
+            {hasAdminAccess && activeTab === 'historical_complaints' && (
               <Complaints
                 onSelectComplaintForPredict={handleSelectComplaintForPredict}
               />
             )}
 
-            {activeTab === 'historical_analytics' && <Analytics />}
+            {hasAdminAccess && activeTab === 'historical_analytics' && <Analytics />}
 
-            {activeTab === 'overview' && (
+            {hasAdminAccess && activeTab === 'overview' && (
               <Overview
-                onNavigatePredict={() => setActiveTab('predict')}
-                onNavigateComplaints={() => setActiveTab('historical_complaints')}
+                onNavigatePredict={() => handleNavigate('predict')}
+                onNavigateComplaints={() => handleNavigate('historical_complaints')}
                 onSelectComplaintForPredict={handleSelectComplaintForPredict}
               />
             )}
 
-            {activeTab === 'model-info' && (
+            {hasAdminAccess && activeTab === 'model-info' && (
               <ModelInformation
                 apiHealth={apiHealth}
                 onRefreshHealth={checkBackendHealth}
                 isRefreshingHealth={isRefreshingHealth}
               />
             )}
+            </Suspense>
           </TabErrorBoundary>
         </main>
 
         {/* Global Footer */}
-        <footer className="border-t border-[#DCDDD4] bg-white py-4 px-6 text-xs text-[#68716A] flex flex-col sm:flex-row items-center justify-between gap-2 mt-auto">
+        <footer className="border-t border-[var(--rule)] bg-[var(--sheet)] py-4 px-6 text-xs text-[var(--ink-2)] flex flex-col sm:flex-row items-center justify-between gap-2 mt-auto">
           <div>
-            <span className="font-semibold text-[#252C29]">NYC Urban Service Resolution Intelligence Platform</span>
-            <span className="ml-2 font-mono text-[11px] text-[#68716A]">v4.0.0 (Operational)</span>
+            <span className="font-serif text-sm text-[var(--ink)]">{t('common.appName')}</span>
+            <span className="ml-2 font-mono text-[11px] text-[var(--ink-2)]">v4.0 • {t('common.appSubtitle')}</span>
           </div>
           <div className="flex items-center gap-4 text-[11px]">
-            <span>Model: LightGBM_L2</span>
-            <span>Operational DB: SQLite (WAL)</span>
-            <span>Historical Archive: DuckDB</span>
+            {hasAdminAccess && (
+              <>
+                <span>{t('nav.model')}: LightGBM_L2</span>
+                <span>{t('nav.database')}: SQLite (WAL)</span>
+                <span>{t('nav.historicalArchive')}: DuckDB</span>
+              </>
+            )}
             <button
               type="button"
-              onClick={() => setActiveTab('landing')}
-              className="hover:text-[#252C29] underline underline-offset-2 cursor-pointer"
+              onClick={() => handleNavigate('landing')}
+              className="hover:text-[var(--ink)] underline underline-offset-2 cursor-pointer"
             >
-              Public Presentation
+              {t('pageMeta.landing.title')}
             </button>
           </div>
         </footer>
       </div>
+      <ForcePasswordChangeModal />
     </div>
+  );
+}
+
+function AppWithLanguage() {
+  const { user } = useAuth();
+  return (
+    <LanguageProvider userId={user?.id || null}>
+      <MainApp />
+    </LanguageProvider>
   );
 }
 
 export default function App() {
   return (
     <AuthProvider>
-      <MainApp />
+      <AppWithLanguage />
     </AuthProvider>
   );
 }

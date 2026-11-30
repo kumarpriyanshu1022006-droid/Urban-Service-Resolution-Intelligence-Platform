@@ -4,7 +4,8 @@ Does not touch or modify POST /predict or any ML models.
 """
 
 from typing import Optional
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
+from api.auth import require_admin_permission
 from api.data_engine import (
     verify_csv_access,
     query_paginated_complaints,
@@ -17,7 +18,11 @@ from api.data_engine import (
     DEFAULT_SCAN_LIMIT
 )
 
-router = APIRouter(prefix="/api/historical", tags=["Historical Data"])
+router = APIRouter(
+    prefix="/api/historical",
+    tags=["Historical Data"],
+    dependencies=[Depends(require_admin_permission("historical_ai", "view"))],
+)
 
 
 @router.get("/status")

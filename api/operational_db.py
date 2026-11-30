@@ -9,6 +9,7 @@ Completely decoupled from the read-only DuckDB historical archive.
 
 import sqlite3
 import os
+import json
 import hashlib
 import secrets
 from pathlib import Path
@@ -110,6 +111,54 @@ CONFIGURED_DEPARTMENTS = [
     }
 ]
 
+CANONICAL_CATEGORY_CATALOG = [
+    {
+        "category": "Dirty Conditions",
+        "ml_agency": "DSNY",
+        "ml_agency_name": "Department of Sanitation",
+        "details": ["Trash / Illegal Dumping", "Dumpster Overflow", "Litter Basket Full", "Dead Animal"],
+    },
+    {
+        "category": "Illegal Parking",
+        "ml_agency": "NYPD",
+        "ml_agency_name": "New York City Police Department",
+        "details": ["Blocked Hydrant", "Blocked Crosswalk", "Double Parked", "Commercial Overnight Parking"],
+    },
+    {
+        "category": "Street Condition",
+        "ml_agency": "DOT",
+        "ml_agency_name": "Department of Transportation",
+        "details": ["Pothole Emergency", "Cave-in", "Rough Street", "Missing Manhole Cover"],
+    },
+    {
+        "category": "Noise - Residential",
+        "ml_agency": "NYPD",
+        "ml_agency_name": "New York City Police Department",
+        "details": ["Loud Music/Party", "Banging/Pounding", "Barking Dog"],
+    },
+    {
+        "category": "Water Maintenance",
+        "ml_agency": "DEP",
+        "ml_agency_name": "Department of Environmental Protection",
+        "details": ["Leak (Hydrant)", "No Water", "Low Water Pressure", "Water Main Break"],
+    },
+    {
+        "category": "Sidewalk Condition",
+        "ml_agency": "DOT",
+        "ml_agency_name": "Department of Transportation",
+        "details": ["Broken Sidewalk", "Raised Sidewalk Slab", "Missing Curb"],
+    },
+]
+
+DEFAULT_CATEGORY_MAPPINGS = [
+    ("Dirty Conditions", "DSNY"),
+    ("Illegal Parking", "NYPD"),
+    ("Street Condition", "DOT"),
+    ("Noise - Residential", "NYPD"),
+    ("Water Maintenance", "DEP"),
+    ("Sidewalk Condition", "DOT"),
+]
+
 
 # --------------------------------------------------
 # DATABASE INITIALIZATION & SCHEMA
@@ -127,12 +176,66 @@ def init_operational_db():
                 email TEXT UNIQUE NOT NULL,
                 password_hash TEXT NOT NULL,
                 full_name TEXT NOT NULL,
-                role TEXT NOT NULL CHECK(role IN ('citizen', 'staff', 'admin')),
+                role TEXT NOT NULL CHECK(role IN ('citizen', 'staff', 'admin', 'super_admin')),
                 department TEXT,
                 phone TEXT,
+                city TEXT,
+                ward TEXT,
+                public_alias TEXT,
+                leaderboard_consent INTEGER NOT NULL DEFAULT 0,
+                is_active INTEGER NOT NULL DEFAULT 1,
+                must_change_password INTEGER NOT NULL DEFAULT 0,
+                token_version INTEGER NOT NULL DEFAULT 1,
+                last_login_at TEXT,
+                admin_permissions TEXT DEFAULT '["*"]',
+                is_owner INTEGER NOT NULL DEFAULT 0,
                 created_at TEXT NOT NULL
             );
             """)
+
+            # Safe, idempotent migration for existing users table to allow 'super_admin' role
+            users_schema = conn.execute(
+                "SELECT sql FROM sqlite_master WHERE type='table' AND name='users';"
+            ).fetchone()
+            if users_schema and "'super_admin'" not in (users_schema[0] or ""):
+                conn.execute("PRAGMA foreign_keys = OFF;")
+                conn.execute("PRAGMA table_info(users);")
+                existing_cols = [r["name"] for r in conn.execute("PRAGMA table_info(users);").fetchall()]
+                conn.execute("""
+                CREATE TABLE users_new (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    email TEXT UNIQUE NOT NULL,
+                    password_hash TEXT NOT NULL,
+                    full_name TEXT NOT NULL,
+                    role TEXT NOT NULL CHECK(role IN ('citizen', 'staff', 'admin', 'super_admin')),
+                    department TEXT,
+                    phone TEXT,
+                    city TEXT,
+                    ward TEXT,
+                    public_alias TEXT,
+                    leaderboard_consent INTEGER NOT NULL DEFAULT 0,
+                    is_active INTEGER NOT NULL DEFAULT 1,
+                    must_change_password INTEGER NOT NULL DEFAULT 0,
+                    token_version INTEGER NOT NULL DEFAULT 1,
+                    last_login_at TEXT,
+                    admin_permissions TEXT DEFAULT '["*"]',
+                    is_owner INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL
+                );
+                """)
+                copy_cols = [
+                    c for c in (
+                        "id", "email", "password_hash", "full_name", "role", "department", "phone",
+                        "city", "ward", "public_alias", "leaderboard_consent", "is_active",
+                        "must_change_password", "token_version", "last_login_at",
+                        "admin_permissions", "is_owner", "created_at"
+                    ) if c in existing_cols
+                ]
+                cols_csv = ", ".join(copy_cols)
+                conn.execute(f"INSERT INTO users_new ({cols_csv}) SELECT {cols_csv} FROM users;")
+                conn.execute("DROP TABLE users;")
+                conn.execute("ALTER TABLE users_new RENAME TO users;")
+                conn.execute("PRAGMA foreign_keys = ON;")
 
             # 2. Complaints table
             conn.execute("""
@@ -225,6 +328,139 @@ def init_operational_db():
                 cursor.execute("ALTER TABLE complaints ADD COLUMN resolution_longitude REAL;")
             if "resolution_gps_accuracy" not in columns:
                 cursor.execute("ALTER TABLE complaints ADD COLUMN resolution_gps_accuracy REAL;")
+            if "location_captured_at" not in columns:
+                cursor.execute("ALTER TABLE complaints ADD COLUMN location_captured_at TEXT;")
+            if "formatted_address" not in columns:
+                cursor.execute("ALTER TABLE complaints ADD COLUMN formatted_address TEXT;")
+            if "resolution_location_source" not in columns:
+                cursor.execute("ALTER TABLE complaints ADD COLUMN resolution_location_source TEXT;")
+            if "resolution_location_captured_at" not in columns:
+                cursor.execute("ALTER TABLE complaints ADD COLUMN resolution_location_captured_at TEXT;")
+            if "resolution_address" not in columns:
+                cursor.execute("ALTER TABLE complaints ADD COLUMN resolution_address TEXT;")
+            if "city" not in columns:
+                cursor.execute("ALTER TABLE complaints ADD COLUMN city TEXT;")
+            if "ward" not in columns:
+                cursor.execute("ALTER TABLE complaints ADD COLUMN ward TEXT;")
+
+            # Safe column migration for users (jurisdiction & opt-in leaderboard privacy)
+            cursor.execute("PRAGMA table_info(users);")
+            user_columns = [row["name"] for row in cursor.fetchall()]
+            if "city" not in user_columns:
+                cursor.execute("ALTER TABLE users ADD COLUMN city TEXT;")
+            if "ward" not in user_columns:
+                cursor.execute("ALTER TABLE users ADD COLUMN ward TEXT;")
+            if "public_alias" not in user_columns:
+                cursor.execute("ALTER TABLE users ADD COLUMN public_alias TEXT;")
+            if "leaderboard_consent" not in user_columns:
+                cursor.execute("ALTER TABLE users ADD COLUMN leaderboard_consent INTEGER NOT NULL DEFAULT 0;")
+            if "is_active" not in user_columns:
+                cursor.execute("ALTER TABLE users ADD COLUMN is_active INTEGER NOT NULL DEFAULT 1;")
+            if "must_change_password" not in user_columns:
+                cursor.execute("ALTER TABLE users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0;")
+            if "token_version" not in user_columns:
+                cursor.execute("ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 1;")
+            if "last_login_at" not in user_columns:
+                cursor.execute("ALTER TABLE users ADD COLUMN last_login_at TEXT;")
+            if "admin_permissions" not in user_columns:
+                cursor.execute("ALTER TABLE users ADD COLUMN admin_permissions TEXT DEFAULT '[\"*\"]';")
+            if "is_owner" not in user_columns:
+                cursor.execute("ALTER TABLE users ADD COLUMN is_owner INTEGER NOT NULL DEFAULT 0;")
+
+            # Admin & Security Audit Log Table
+            conn.execute("""
+            CREATE TABLE IF NOT EXISTS admin_audit_logs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                actor_id INTEGER REFERENCES users(id),
+                actor_email TEXT,
+                action TEXT NOT NULL,
+                target_user_id INTEGER REFERENCES users(id),
+                target_email TEXT,
+                details TEXT,
+                created_at TEXT NOT NULL
+            );
+            """)
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_admin_audit_created ON admin_audit_logs(created_at DESC);")
+
+            # Login & Security Events Audit Log (Success & Failed Login Attempts)
+            conn.execute("""
+            CREATE TABLE IF NOT EXISTS login_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                email TEXT NOT NULL,
+                account_type TEXT NOT NULL DEFAULT 'user',
+                account_id INTEGER,
+                role TEXT,
+                success INTEGER NOT NULL,
+                failure_reason TEXT,
+                ip_address TEXT,
+                user_agent TEXT,
+                created_at TEXT NOT NULL
+            );
+            """)
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_login_events_created ON login_events(created_at DESC);")
+
+            # Department Independent Login Accounts
+            conn.execute("""
+            CREATE TABLE IF NOT EXISTS department_accounts (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                department_id INTEGER NOT NULL UNIQUE REFERENCES departments(id) ON DELETE CASCADE,
+                department_code TEXT NOT NULL,
+                email TEXT NOT NULL,
+                password_hash TEXT NOT NULL,
+                is_active INTEGER NOT NULL DEFAULT 1,
+                email_verified INTEGER NOT NULL DEFAULT 1,
+                must_change_password INTEGER NOT NULL DEFAULT 1,
+                temp_password_expires_at TEXT,
+                token_version INTEGER NOT NULL DEFAULT 1,
+                delivery_status TEXT NOT NULL DEFAULT 'NOT_SENT',
+                last_delivery_error TEXT,
+                last_login_at TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            """)
+            conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_dept_acct_email_ci ON department_accounts(UPPER(email));")
+
+            # Single-use OTP Password Reset Tokens (Admin, Citizen, Staff & Department Accounts)
+            conn.execute("""
+            CREATE TABLE IF NOT EXISTS otp_resets (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                account_type TEXT NOT NULL CHECK(account_type IN ('user', 'admin', 'citizen', 'staff', 'department')),
+                account_id INTEGER NOT NULL,
+                email TEXT NOT NULL,
+                otp_hash TEXT NOT NULL,
+                attempts INTEGER NOT NULL DEFAULT 0,
+                max_attempts INTEGER NOT NULL DEFAULT 5,
+                expires_at TEXT NOT NULL,
+                used_at TEXT,
+                created_at TEXT NOT NULL
+            );
+            """)
+            otp_schema = conn.execute(
+                "SELECT sql FROM sqlite_master WHERE type='table' AND name='otp_resets';"
+            ).fetchone()
+            if otp_schema and "'citizen'" not in (otp_schema[0] or ""):
+                conn.execute("""
+                CREATE TABLE otp_resets_new (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    account_type TEXT NOT NULL CHECK(account_type IN ('user', 'admin', 'citizen', 'staff', 'department')),
+                    account_id INTEGER NOT NULL,
+                    email TEXT NOT NULL,
+                    otp_hash TEXT NOT NULL,
+                    attempts INTEGER NOT NULL DEFAULT 0,
+                    max_attempts INTEGER NOT NULL DEFAULT 5,
+                    expires_at TEXT NOT NULL,
+                    used_at TEXT,
+                    created_at TEXT NOT NULL
+                );
+                """)
+                conn.execute("""
+                INSERT INTO otp_resets_new (id, account_type, account_id, email, otp_hash, attempts, max_attempts, expires_at, used_at, created_at)
+                SELECT id, account_type, account_id, email, otp_hash, attempts, max_attempts, expires_at, used_at, created_at FROM otp_resets;
+                """)
+                conn.execute("DROP TABLE otp_resets;")
+                conn.execute("ALTER TABLE otp_resets_new RENAME TO otp_resets;")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_otp_email_created ON otp_resets(UPPER(email), created_at DESC);")
 
             # Indexes for high performance
             conn.execute("CREATE INDEX IF NOT EXISTS idx_complaints_ref ON complaints(reference_no);")
@@ -234,6 +470,77 @@ def init_operational_db():
             conn.execute("CREATE INDEX IF NOT EXISTS idx_complaints_status ON complaints(status);")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_complaints_canonical ON complaints(canonical_complaint_id);")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_complaints_dup_status ON complaints(duplicate_status);")
+
+            # 2a. Municipal Departments & Category Mappings (Safe, Additive, Idempotent)
+            conn.execute("""
+            CREATE TABLE IF NOT EXISTS departments (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                department_code TEXT NOT NULL,
+                department_name TEXT NOT NULL,
+                description TEXT DEFAULT '',
+                contact_person TEXT,
+                contact_email TEXT,
+                contact_number TEXT,
+                supported_categories TEXT NOT NULL DEFAULT '[]',
+                status TEXT NOT NULL DEFAULT 'Active' CHECK(status IN ('Active', 'Inactive')),
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                created_by INTEGER REFERENCES users(id)
+            );
+            """)
+            conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_departments_code_ci ON departments(UPPER(department_code));")
+            conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_departments_name_ci ON departments(UPPER(department_name));")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_departments_status ON departments(status);")
+
+            conn.execute("""
+            CREATE TABLE IF NOT EXISTS department_category_mappings (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                category_name TEXT NOT NULL,
+                department_code TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                updated_by INTEGER REFERENCES users(id)
+            );
+            """)
+            conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_dept_cat_map_ci ON department_category_mappings(UPPER(category_name));")
+
+            # Idempotently seed initial departments if not already present (preserves Admin edits/deactivations)
+            now_seed = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
+            cat_by_dept = {}
+            for cat_name, d_code in DEFAULT_CATEGORY_MAPPINGS:
+                cat_by_dept.setdefault(d_code, []).append(cat_name)
+
+            for d in CONFIGURED_DEPARTMENTS:
+                exists = cursor.execute(
+                    "SELECT 1 FROM departments WHERE UPPER(department_code) = UPPER(?);",
+                    (d["code"],)
+                ).fetchone()
+                if not exists:
+                    cursor.execute("""
+                    INSERT INTO departments (
+                        department_code, department_name, description, contact_number,
+                        supported_categories, status, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, 'Active', ?, ?);
+                    """, (
+                        d["code"],
+                        d["name"],
+                        d.get("description", ""),
+                        d.get("contact", ""),
+                        json.dumps(cat_by_dept.get(d["code"], [])),
+                        now_seed,
+                        now_seed
+                    ))
+
+            # Idempotently seed default category mappings only if category not yet mapped
+            for cat_name, d_code in DEFAULT_CATEGORY_MAPPINGS:
+                cat_exists = cursor.execute(
+                    "SELECT 1 FROM department_category_mappings WHERE UPPER(category_name) = UPPER(?);",
+                    (cat_name,)
+                ).fetchone()
+                if not cat_exists:
+                    cursor.execute("""
+                    INSERT INTO department_category_mappings (category_name, department_code, updated_at)
+                    VALUES (?, ?, ?);
+                    """, (cat_name, d_code, now_seed))
 
             # 2b. Central Duplicate Intelligence & Candidate Review Queue
             conn.execute("""
@@ -262,11 +569,14 @@ def init_operational_db():
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 complaint_id INTEGER NOT NULL REFERENCES complaints(id) ON DELETE CASCADE,
                 uploader_id INTEGER NOT NULL REFERENCES users(id),
+                uploader_role TEXT,
                 file_path TEXT NOT NULL,
+                stored_filename TEXT,
                 original_filename TEXT NOT NULL,
                 file_size INTEGER NOT NULL,
                 content_type TEXT NOT NULL,
                 evidence_type TEXT NOT NULL DEFAULT 'COMPLETION' CHECK(evidence_type IN ('COMPLETION', 'INITIAL', 'INSPECTION')),
+                evidence_stage TEXT DEFAULT 'WORKER_AFTER' CHECK(evidence_stage IN ('CITIZEN_BEFORE', 'WORKER_AFTER')),
                 latitude REAL,
                 longitude REAL,
                 gps_accuracy REAL,
@@ -275,8 +585,59 @@ def init_operational_db():
                 created_at TEXT NOT NULL
             );
             """)
+
+            cursor.execute("PRAGMA table_info(complaint_evidence);")
+            ev_columns = [row["name"] for row in cursor.fetchall()]
+            if "evidence_stage" not in ev_columns:
+                cursor.execute("ALTER TABLE complaint_evidence ADD COLUMN evidence_stage TEXT;")
+            if "stored_filename" not in ev_columns:
+                cursor.execute("ALTER TABLE complaint_evidence ADD COLUMN stored_filename TEXT;")
+            if "uploader_role" not in ev_columns:
+                cursor.execute("ALTER TABLE complaint_evidence ADD COLUMN uploader_role TEXT;")
+            if "capture_source" not in ev_columns:
+                cursor.execute("ALTER TABLE complaint_evidence ADD COLUMN capture_source TEXT;")
+            if "device_capture_timestamp" not in ev_columns:
+                cursor.execute("ALTER TABLE complaint_evidence ADD COLUMN device_capture_timestamp TEXT;")
+            if "server_received_at" not in ev_columns:
+                cursor.execute("ALTER TABLE complaint_evidence ADD COLUMN server_received_at TEXT;")
+            if "is_watermarked" not in ev_columns:
+                cursor.execute("ALTER TABLE complaint_evidence ADD COLUMN is_watermarked INTEGER NOT NULL DEFAULT 0;")
+            if "gps_metadata_status" not in ev_columns:
+                cursor.execute("ALTER TABLE complaint_evidence ADD COLUMN gps_metadata_status TEXT;")
+
+            # Safe idempotent backfill for pre-existing evidence rows
+            cursor.execute("UPDATE complaint_evidence SET server_received_at = created_at WHERE server_received_at IS NULL;")
+            cursor.execute("UPDATE complaint_evidence SET capture_source = 'GALLERY_UPLOAD' WHERE capture_source IS NULL;")
+            cursor.execute("""
+            UPDATE complaint_evidence
+            SET evidence_stage = CASE
+                WHEN evidence_type = 'INITIAL' THEN 'CITIZEN_BEFORE'
+                WHEN EXISTS (
+                    SELECT 1 FROM users u WHERE u.id = complaint_evidence.uploader_id AND u.role = 'citizen'
+                ) THEN 'CITIZEN_BEFORE'
+                ELSE 'WORKER_AFTER'
+            END
+            WHERE evidence_stage IS NULL;
+            """)
+            cursor.execute("""
+            UPDATE complaint_evidence
+            SET uploader_role = (
+                SELECT u.role FROM users u WHERE u.id = complaint_evidence.uploader_id
+            )
+            WHERE uploader_role IS NULL;
+            """)
+            missing_stored = cursor.execute(
+                "SELECT id, file_path FROM complaint_evidence WHERE stored_filename IS NULL;"
+            ).fetchall()
+            for row in missing_stored:
+                cursor.execute(
+                    "UPDATE complaint_evidence SET stored_filename = ? WHERE id = ?;",
+                    (os.path.basename(row["file_path"] or ""), row["id"]),
+                )
+
             conn.execute("CREATE INDEX IF NOT EXISTS idx_evidence_complaint ON complaint_evidence(complaint_id);")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_evidence_uploader ON complaint_evidence(uploader_id);")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_evidence_stage ON complaint_evidence(complaint_id, evidence_stage);")
 
             # 3. Status Audit History (Chronological Timeline)
             conn.execute("""
@@ -321,6 +682,207 @@ def init_operational_db():
             );
             """)
             conn.execute("CREATE INDEX IF NOT EXISTS idx_notifications_user ON notifications(user_id, is_read);")
+
+            # --------------------------------------------------
+            # 6. CITIZEN CIVIC REWARDS, LEADERBOARDS & RECOGNITION TABLES
+            # --------------------------------------------------
+
+            # 6a. Configurable Reward Scoring & Level Thresholds
+            conn.execute("""
+            CREATE TABLE IF NOT EXISTS reward_config (
+                id INTEGER PRIMARY KEY CHECK(id = 1),
+                pending_submission_points INTEGER NOT NULL DEFAULT 5,
+                verified_closure_points INTEGER NOT NULL DEFAULT 20,
+                useful_evidence_points INTEGER NOT NULL DEFAULT 5,
+                unique_issue_bonus_points INTEGER NOT NULL DEFAULT 5,
+                duplicate_points INTEGER NOT NULL DEFAULT 0,
+                rejected_points INTEGER NOT NULL DEFAULT 0,
+                bronze_min INTEGER NOT NULL DEFAULT 0,
+                silver_min INTEGER NOT NULL DEFAULT 100,
+                gold_min INTEGER NOT NULL DEFAULT 300,
+                platinum_min INTEGER NOT NULL DEFAULT 600,
+                diamond_min INTEGER NOT NULL DEFAULT 1000,
+                city_leaderboard_enabled INTEGER NOT NULL DEFAULT 1,
+                ward_leaderboard_enabled INTEGER NOT NULL DEFAULT 1,
+                consent_migrated_v1 INTEGER NOT NULL DEFAULT 0,
+                city_migrated_v2 INTEGER NOT NULL DEFAULT 0,
+                updated_at TEXT NOT NULL,
+                updated_by INTEGER REFERENCES users(id)
+            );
+            """)
+
+            cursor.execute("PRAGMA table_info(reward_config);")
+            rc_cols = [row["name"] for row in cursor.fetchall()]
+            if "consent_migrated_v1" not in rc_cols:
+                cursor.execute("ALTER TABLE reward_config ADD COLUMN consent_migrated_v1 INTEGER NOT NULL DEFAULT 0;")
+            if "city_migrated_v2" not in rc_cols:
+                cursor.execute("ALTER TABLE reward_config ADD COLUMN city_migrated_v2 INTEGER NOT NULL DEFAULT 0;")
+
+            # 6b. Citizen Reward Accounts (Materialized Balance Summary)
+            conn.execute("""
+            CREATE TABLE IF NOT EXISTS citizen_reward_accounts (
+                citizen_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+                available_points INTEGER NOT NULL DEFAULT 0,
+                pending_points INTEGER NOT NULL DEFAULT 0,
+                lifetime_points INTEGER NOT NULL DEFAULT 0,
+                current_level TEXT NOT NULL DEFAULT 'Bronze Citizen',
+                verified_complaints_count INTEGER NOT NULL DEFAULT 0,
+                unique_issues_count INTEGER NOT NULL DEFAULT 0,
+                is_flagged_suspicious INTEGER NOT NULL DEFAULT 0,
+                suspicious_reason TEXT,
+                updated_at TEXT NOT NULL
+            );
+            """)
+
+            # 6c. Immutable Reward Transaction Ledger
+            conn.execute("""
+            CREATE TABLE IF NOT EXISTS citizen_reward_transactions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                transaction_ref TEXT UNIQUE NOT NULL,
+                idempotency_key TEXT UNIQUE NOT NULL,
+                citizen_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                complaint_id INTEGER REFERENCES complaints(id) ON DELETE SET NULL,
+                complaint_reference TEXT,
+                event_type TEXT NOT NULL CHECK(event_type IN (
+                    'SUBMISSION_PENDING',
+                    'VERIFIED_CLOSURE',
+                    'USEFUL_EVIDENCE',
+                    'UNIQUE_ISSUE_BONUS',
+                    'DUPLICATE_VOID',
+                    'REJECTED_VOID',
+                    'REOPEN_REVERSAL',
+                    'MANUAL_ADJUSTMENT'
+                )),
+                points INTEGER NOT NULL,
+                status TEXT NOT NULL CHECK(status IN ('PENDING', 'APPROVED', 'REVERSED')),
+                reason TEXT NOT NULL,
+                description TEXT,
+                city TEXT,
+                ward TEXT,
+                civic_category TEXT,
+                actor_id INTEGER REFERENCES users(id),
+                related_transaction_id INTEGER REFERENCES citizen_reward_transactions(id),
+                created_at TEXT NOT NULL,
+                approved_at TEXT
+            );
+            """)
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_rtx_citizen_status ON citizen_reward_transactions(citizen_id, status);")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_rtx_city_ward_status ON citizen_reward_transactions(city, ward, status, approved_at);")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_rtx_complaint ON citizen_reward_transactions(complaint_id);")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_rtx_approved_at ON citizen_reward_transactions(approved_at);")
+
+            # 6d. Achievement Badges Catalog
+            conn.execute("""
+            CREATE TABLE IF NOT EXISTS citizen_badges (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                code TEXT UNIQUE NOT NULL,
+                name TEXT NOT NULL,
+                description TEXT NOT NULL,
+                category_filter TEXT,
+                required_verified_count INTEGER NOT NULL DEFAULT 1,
+                is_enabled INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL
+            );
+            """)
+
+            # 6e. Earned Citizen Badges
+            conn.execute("""
+            CREATE TABLE IF NOT EXISTS citizen_badge_awards (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                citizen_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                badge_id INTEGER NOT NULL REFERENCES citizen_badges(id) ON DELETE CASCADE,
+                awarded_at TEXT NOT NULL,
+                trigger_complaint_id INTEGER REFERENCES complaints(id) ON DELETE SET NULL,
+                UNIQUE(citizen_id, badge_id)
+            );
+            """)
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_badge_awards_citizen ON citizen_badge_awards(citizen_id);")
+
+            # 6f. Municipal Recognition & Certificates
+            conn.execute("""
+            CREATE TABLE IF NOT EXISTS citizen_recognition_awards (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                certificate_no TEXT UNIQUE NOT NULL,
+                citizen_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                scope TEXT NOT NULL CHECK(scope IN ('CITY', 'WARD')),
+                city TEXT NOT NULL,
+                ward TEXT,
+                period_key TEXT NOT NULL,
+                rank_at_nomination INTEGER,
+                points_at_nomination INTEGER NOT NULL DEFAULT 0,
+                status TEXT NOT NULL DEFAULT 'Eligible' CHECK(status IN (
+                    'Eligible', 'Shortlisted', 'Under Review', 'Approved', 'Rejected', 'Issued'
+                )),
+                certificate_type TEXT NOT NULL DEFAULT 'PLATFORM_PARTICIPATION' CHECK(certificate_type IN (
+                    'PLATFORM_PARTICIPATION', 'OFFICIAL_MUNICIPAL'
+                )),
+                issuing_authority TEXT NOT NULL DEFAULT 'Urban Service Resolution Platform',
+                decision_notes TEXT,
+                nominated_by INTEGER REFERENCES users(id),
+                approved_by INTEGER REFERENCES users(id),
+                issued_at TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            """)
+            conn.execute("""
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_rec_unique_nomination
+            ON citizen_recognition_awards(citizen_id, scope, city, ifnull(ward, ''), period_key);
+            """)
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_rec_status ON citizen_recognition_awards(status, scope, city, ward);")
+
+            now_cfg_str = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
+            conn.execute("""
+            INSERT OR IGNORE INTO reward_config (id, updated_at) VALUES (1, ?);
+            """, (now_cfg_str,))
+
+            # One-time idempotent migration: enforce explicit opt-in consent (0) and clear borough-as-ward values
+            mig_row = conn.execute("SELECT consent_migrated_v1 FROM reward_config WHERE id = 1;").fetchone()
+            if mig_row and int(mig_row["consent_migrated_v1"]) == 0:
+                conn.execute("UPDATE users SET leaderboard_consent = 0;")
+                conn.execute("""
+                UPDATE users
+                SET ward = NULL
+                WHERE UPPER(COALESCE(ward, '')) IN ('MANHATTAN', 'BROOKLYN', 'QUEENS', 'BRONX', 'STATEN ISLAND');
+                """)
+                conn.execute("""
+                UPDATE complaints
+                SET ward = NULL
+                WHERE UPPER(COALESCE(ward, '')) IN ('MANHATTAN', 'BROOKLYN', 'QUEENS', 'BRONX', 'STATEN ISLAND');
+                """)
+                conn.execute("""
+                UPDATE citizen_reward_transactions
+                SET ward = NULL
+                WHERE UPPER(COALESCE(ward, '')) IN ('MANHATTAN', 'BROOKLYN', 'QUEENS', 'BRONX', 'STATEN ISLAND');
+                """)
+                conn.execute("UPDATE reward_config SET consent_migrated_v1 = 1 WHERE id = 1;")
+
+            # One-time idempotent migration: clear unverified/defaulted city values when coordinates are absent
+            city_mig_row = conn.execute("SELECT city_migrated_v2 FROM reward_config WHERE id = 1;").fetchone()
+            if city_mig_row and int(city_mig_row["city_migrated_v2"]) == 0:
+                conn.execute("""
+                UPDATE complaints
+                SET city = NULL
+                WHERE latitude IS NULL OR longitude IS NULL
+                   OR NOT (latitude BETWEEN 40.477 AND 40.917 AND longitude BETWEEN -74.259 AND -73.700);
+                """)
+                conn.execute("UPDATE users SET city = NULL WHERE role = 'citizen';")
+                conn.execute("UPDATE reward_config SET city_migrated_v2 = 1 WHERE id = 1;")
+
+            default_badges = [
+                ("ACTIVE_CITIZEN", "Active Citizen", "Earned by having your first civic complaint officially verified and closed.", None, 1, 1, now_cfg_str),
+                ("COMMUNITY_CONTRIBUTOR", "Community Contributor", "Earned for 3 verified unique civic issue resolutions.", None, 3, 1, now_cfg_str),
+                ("CIVIC_CHAMPION", "Civic Champion", "Earned for 5 verified unique civic issue resolutions.", None, 5, 1, now_cfg_str),
+                ("CONSISTENT_CONTRIBUTOR", "Consistent Contributor", "Earned for 10 verified civic resolutions across the platform.", None, 10, 1, now_cfg_str),
+                ("CLEAN_CITY_HERO", "Clean City Hero", "Earned for 2 verified sanitation, waste, or dirty condition resolutions.", "DSNY|Dirty Conditions|Missed Collection|Illegal Dumping|Sanitation", 2, 1, now_cfg_str),
+                ("WATER_GUARDIAN", "Water Guardian", "Earned for 2 verified water, sewer, or hydrant resolutions.", "DEP|Water|Sewer|Hydrant|Leak", 2, 1, now_cfg_str),
+                ("ROAD_SAFETY_REPORTER", "Road Safety Reporter", "Earned for 2 verified street, pothole, signal, or traffic safety resolutions.", "DOT|NYPD|Pothole|Street|Traffic|Signal|Parking", 2, 1, now_cfg_str),
+            ]
+            conn.executemany("""
+            INSERT OR IGNORE INTO citizen_badges (
+                code, name, description, category_filter, required_verified_count, is_enabled, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?);
+            """, default_badges)
 
             # --------------------------------------------------
             # SEED DEFAULT USERS (If table is empty or missing departments)

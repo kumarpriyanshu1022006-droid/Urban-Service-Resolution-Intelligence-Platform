@@ -3,24 +3,24 @@ import { Info, AlertTriangle, AlertCircle, CheckCircle2 } from 'lucide-react';
 
 const VARIANTS = {
   info: {
-    container: 'bg-[#ECEAE2] border-[#DCDDD4] text-[#252C29]',
+    container: 'bg-[var(--sheet)] border-[var(--rule)] border-l-4 border-l-[var(--slate-blue)] text-[var(--ink)]',
     icon: Info,
-    iconColor: 'text-[#315E75]',
+    iconColor: 'text-[var(--slate-blue)]',
   },
   warning: {
-    container: 'bg-[#A66A25]/10 border-[#A66A25]/30 text-[#252C29]',
+    container: 'bg-[var(--sheet)] border-[var(--rule)] border-l-4 border-l-[var(--ochre)] text-[var(--ink)]',
     icon: AlertTriangle,
-    iconColor: 'text-[#A66A25]',
+    iconColor: 'text-[var(--ochre)]',
   },
   danger: {
-    container: 'bg-[#B4483E]/10 border-[#B4483E]/30 text-[#252C29]',
+    container: 'bg-[var(--sheet)] border-[var(--rule)] border-l-4 border-l-[var(--brick)] text-[var(--ink)]',
     icon: AlertCircle,
-    iconColor: 'text-[#B4483E]',
+    iconColor: 'text-[var(--brick)]',
   },
   success: {
-    container: 'bg-[#367454]/10 border-[#367454]/30 text-[#252C29]',
+    container: 'bg-[var(--sheet)] border-[var(--rule)] border-l-4 border-l-[var(--leaf)] text-[var(--ink)]',
     icon: CheckCircle2,
-    iconColor: 'text-[#367454]',
+    iconColor: 'text-[var(--leaf)]',
   },
 };
 
@@ -36,12 +36,13 @@ export default function Notice({
   return (
     <div
       role="status"
-      className={`border rounded-lg p-3.5 flex items-start gap-3 text-xs leading-relaxed ${config.container} ${className}`}
+      aria-live="polite"
+      className={`border rounded-[4px] p-3.5 flex items-start gap-3 text-xs leading-relaxed ${config.container} ${className}`}
     >
       <Icon className={`w-4 h-4 shrink-0 mt-0.5 ${config.iconColor}`} />
       <div>
-        {title && <p className="font-semibold mb-0.5 text-[#252C29]">{title}</p>}
-        <div className="text-[#252C29]/90">{children}</div>
+        {title && <p className="font-semibold mb-0.5 text-[var(--ink)]">{title}</p>}
+        <div className="text-[var(--ink-2)]">{children}</div>
       </div>
     </div>
   );

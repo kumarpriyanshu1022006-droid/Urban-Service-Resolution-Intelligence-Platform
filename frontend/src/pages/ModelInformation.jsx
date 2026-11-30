@@ -3,24 +3,21 @@ import Card from '../components/ui/Card';
 import StatCard from '../components/ui/StatCard';
 import Badge from '../components/ui/Badge';
 import Button from '../components/ui/Button';
+import SectionHeader from '../components/ui/SectionHeader';
 import { Cpu, CheckCircle2, AlertTriangle, ShieldCheck, RefreshCw } from 'lucide-react';
+import { useLanguage } from '../i18n';
 
 
 export default function ModelInformation({ apiHealth, onRefreshHealth, isRefreshingHealth }) {
+  const { t } = useLanguage();
   return (
     <div className="space-y-6">
       {/* Page Header */}
-      <div className="pb-2 border-b border-[#DCDDD4]">
-        <span className="text-xs font-semibold uppercase tracking-wider text-[#68716A]">
-          Architecture & Validation Specifications
-        </span>
-        <h1 className="text-2xl sm:text-3xl font-serif font-normal text-[#252C29] mt-0.5">
-          Model specifications & governance
-        </h1>
-        <p className="text-xs sm:text-sm text-[#68716A] mt-1">
-          Detailed technical parameters, preprocessing transformations, validation metrics, and operational boundaries for LightGBM_L2.
-        </p>
-      </div>
+      <SectionHeader
+        index="12"
+        title={t('modelInfo.title')}
+        subtitle={t('modelInfo.subtitle')}
+      />
 
       {/* Live Service Health Banner */}
       <div className="bg-white border border-[#DCDDD4] rounded-lg p-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
@@ -35,14 +32,14 @@ export default function ModelInformation({ apiHealth, onRefreshHealth, isRefresh
           <div>
             <div className="flex items-center gap-2">
               <h3 className="text-sm font-bold text-[#252C29]">
-                Backend Service: {apiHealth?.success ? 'Active & Healthy' : 'Offline / Connecting'}
+                {t('modelInfo.backendService')}: {apiHealth?.success ? t('modelInfo.activeHealthy') : t('modelInfo.offlineConnecting')}
               </h3>
               <Badge variant={apiHealth?.success ? 'success' : 'warning'}>
-                {apiHealth?.data?.status || 'Unknown'}
+                {apiHealth?.data?.status || t('common.unavailable')}
               </Badge>
             </div>
             <p className="text-xs text-[#68716A] mt-0.5">
-              Endpoint: <code className="font-mono text-[11px]">http://127.0.0.1:8000/health</code> • Model Loaded: {apiHealth?.data?.model_loaded ? 'True' : 'False'}
+              Endpoint: <code className="font-mono text-[11px]">http://127.0.0.1:8000/health</code> • {t('nav.model')}: {apiHealth?.data?.model_loaded ? t('common.yes') : t('common.no')}
             </p>
           </div>
         </div>
@@ -54,7 +51,7 @@ export default function ModelInformation({ apiHealth, onRefreshHealth, isRefresh
           loading={isRefreshingHealth}
           icon={RefreshCw}
         >
-          Check API Status
+          {t('modelInfo.checkApiStatus')}
         </Button>
       </div>
 
@@ -62,15 +59,15 @@ export default function ModelInformation({ apiHealth, onRefreshHealth, isRefresh
       <div>
         <div className="flex flex-col sm:flex-row sm:items-baseline sm:justify-between gap-1 mb-3">
           <h3 className="text-sm font-bold text-[#252C29]">
-            Offline Validation Metrics (Holdout Evaluation Dataset)
+            {t('modelInfo.offlineMetricsTitle')}
           </h3>
           <span className="text-[11px] text-[#68716A]">
-            Metrics reflect offline validation benchmarks, not live API measurements
+            {t('modelInfo.offlineMetricsHint')}
           </span>
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
           <StatCard
-            label="Offline Validation MAE"
+            label={t('modelInfo.maeLabel')}
             value="8.70"
             unit="hours"
             context="0.3624 decimal days (test holdout)"
@@ -78,7 +75,7 @@ export default function ModelInformation({ apiHealth, onRefreshHealth, isRefresh
             icon={CheckCircle2}
           />
           <StatCard
-            label="Offline Validation RMSE"
+            label={t('modelInfo.rmseLabel')}
             value="0.753"
             unit="days"
             context="18.08 hours RMSE (test holdout)"
@@ -86,7 +83,7 @@ export default function ModelInformation({ apiHealth, onRefreshHealth, isRefresh
             icon={ShieldCheck}
           />
           <StatCard
-            label="Offline Validation R²"
+            label={t('modelInfo.r2Label')}
             value="0.694"
             context="Explains 69.4% of duration variance"
             trend="Offline Benchmark"

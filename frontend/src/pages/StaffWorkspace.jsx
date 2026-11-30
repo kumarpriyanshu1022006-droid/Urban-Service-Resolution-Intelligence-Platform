@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import {
-  Briefcase,
   Clock,
   Play,
   Pause,
@@ -16,24 +16,36 @@ import {
   Eye,
   ShieldCheck,
   AlertCircle,
-  ExternalLink
+  ExternalLink,
+  Camera
 } from 'lucide-react';
 import Card from '../components/ui/Card';
 import StatCard from '../components/ui/StatCard';
 import Button from '../components/ui/Button';
 import Notice from '../components/ui/Notice';
 import AuthenticatedImage from '../components/ui/AuthenticatedImage';
+import CameraCaptureModal from '../components/ui/CameraCaptureModal';
+import SectionHeader from '../components/ui/SectionHeader';
+import StatusBadge from '../components/ui/StatusBadge';
+import EvidencePlate from '../components/ui/EvidencePlate';
+import { SkeletonList } from '../components/ui/Skeleton';
+import EmptyState from '../components/ui/EmptyState';
 import {
   fetchOperationalComplaints,
   fetchOperationalComplaintDetail,
   updateOperationalStatus,
   addOperationalNote,
-  uploadCompletionEvidence
+  uploadCompletionEvidence,
+  reverseGeocodeCoordinates,
+  fetchGeolocationConfig
 } from '../services/api';
 import { useAuth } from '../context/AuthContext';
+import { useLanguage } from '../i18n';
+import VoiceInput from '../components/ui/VoiceInput';
 
 export default function StaffWorkspace({ onNavigate }) {
   const { user } = useAuth();
+  const { t, tStatus } = useLanguage();
   const [complaints, setComplaints] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
@@ -57,10 +69,13 @@ export default function StaffWorkspace({ onNavigate }) {
   const [resolutionNotes, setResolutionNotes] = useState('');
   const [completionDetails, setCompletionDetails] = useState('');
   const [evidencePhotos, setEvidencePhotos] = useState([]); // array of { file, name, size, previewUrl }
-  const [resolutionGps, setResolutionGps] = useState(null); // { latitude, longitude, accuracy }
+  const [resolutionGps, setResolutionGps] = useState(null); // { latitude, longitude, accuracy, captured_at, location_source, address, resolvingAddress }
   const [detectingGps, setDetectingGps] = useState(false);
   const [gpsError, setGpsError] = useState(null);
+  const [geoConfig, setGeoConfig] = useState({ poor_accuracy_threshold_meters: 50 });
   const [photoError, setPhotoError] = useState(null);
+  const [uploadProgress, setUploadProgress] = useState(0);
+  const [showWorkerCamera, setShowWorkerCamera] = useState(false);
   const [rejectionNotice, setRejectionNotice] = useState(null); // if case was previously rejected by admin
   const [priorEvidence, setPriorEvidence] = useState([]);
   const fileInputRef = useRef(null);
@@ -72,6 +87,47 @@ export default function StaffWorkspace({ onNavigate }) {
 
   // Zoomed Image Modal State
   const [zoomedImage, setZoomedImage] = useState(null);
+  const actionModalBodyRef = useRef(null);
+  const detailBodyRef = useRef(null);
+
+  const hasOpenModal = Boolean((modalType && selectedCase) || inspectingCase || zoomedImage);
+
+  // Lock background page scroll and handle Escape key while modal is open
+  useEffect(() => {
+    if (!hasOpenModal) return undefined;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const onKeyDown = (e) => {
+      if (e.key !== 'Escape') return;
+      if (zoomedImage) {
+        setZoomedImage(null);
+      } else if (showWorkerCamera) {
+        setShowWorkerCamera(false);
+      } else if (modalType) {
+        setModalType(null);
+      } else if (inspectingCase) {
+        setInspectingCase(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [hasOpenModal, zoomedImage, showWorkerCamera, modalType, inspectingCase]);
+
+  // Reset modal scroll position whenever opened
+  useEffect(() => {
+    if (modalType && selectedCase && actionModalBodyRef.current) {
+      actionModalBodyRef.current.scrollTop = 0;
+    }
+  }, [modalType, selectedCase]);
+
+  useEffect(() => {
+    if (inspectingCase && detailBodyRef.current) {
+      detailBodyRef.current.scrollTop = 0;
+    }
+  }, [inspectingCase]);
 
   const loadAssignedQueue = useCallback(async () => {
     setLoading(true);
@@ -157,6 +213,14 @@ export default function StaffWorkspace({ onNavigate }) {
     });
     setEvidencePhotos([]);
 
+    // Fetch geolocation thresholds & automatically trigger GPS + address capture
+    fetchGeolocationConfig().then((cfgRes) => {
+      if (cfgRes.success && cfgRes.data) {
+        setGeoConfig(cfgRes.data);
+      }
+    });
+    handleDetectResolutionLocation();
+
     // Fetch complaint history to inspect if this complaint had a prior admin rejection
     try {
       const res = await fetchOperationalComplaintDetail(item.reference_no);
@@ -228,26 +292,62 @@ export default function StaffWorkspace({ onNavigate }) {
     });
   };
 
-  // Handle GPS detection
+  // Handle automatic GPS + reverse-geocoded address detection
   const handleDetectResolutionLocation = () => {
-    if (!navigator.geolocation) {
-      setGpsError('Geolocation is not supported by your browser.');
+    if (typeof window === 'undefined' || !navigator.geolocation) {
+      setGpsError('Geolocation is not supported by your browser. Completion can still be submitted, but location will be marked unavailable.');
       return;
     }
     setDetectingGps(true);
     setGpsError(null);
     navigator.geolocation.getCurrentPosition(
-      (pos) => {
+      async (pos) => {
+        const lat = Number(pos.coords.latitude.toFixed(6));
+        const lon = Number(pos.coords.longitude.toFixed(6));
+        const acc = pos.coords.accuracy !== null && pos.coords.accuracy !== undefined
+          ? Math.round(pos.coords.accuracy * 10) / 10
+          : null;
+        const capturedAt = new Date(pos.timestamp || Date.now()).toISOString();
+
         setResolutionGps({
-          latitude: Number(pos.coords.latitude.toFixed(6)),
-          longitude: Number(pos.coords.longitude.toFixed(6)),
-          accuracy: pos.coords.accuracy ? Math.round(pos.coords.accuracy * 10) / 10 : null
+          latitude: lat,
+          longitude: lon,
+          accuracy: acc,
+          captured_at: capturedAt,
+          location_source: 'DEVICE_GPS',
+          address: null,
+          resolvingAddress: true
         });
         setDetectingGps(false);
+
+        try {
+          const geoRes = await reverseGeocodeCoordinates(lat, lon);
+          const detectedAddr = geoRes?.success && geoRes?.data
+            ? (geoRes.data.address || geoRes.data.incident_address || null)
+            : null;
+          setResolutionGps((prev) => (
+            prev && prev.latitude === lat && prev.longitude === lon
+              ? { ...prev, address: detectedAddr, resolvingAddress: false }
+              : prev
+          ));
+        } catch {
+          setResolutionGps((prev) => (
+            prev && prev.latitude === lat && prev.longitude === lon
+              ? { ...prev, resolvingAddress: false }
+              : prev
+          ));
+        }
       },
       (err) => {
         setDetectingGps(false);
-        setGpsError(`Unable to capture GPS coordinates (${err.message}). You may submit completion evidence without GPS.`);
+        const reason = err.code === 1
+          ? 'Location permission was denied.'
+          : err.code === 2
+          ? 'GPS position unavailable.'
+          : err.code === 3
+          ? 'Location request timed out.'
+          : err.message;
+        setGpsError(`Unable to capture GPS location (${reason}). You may retry GPS capture or submit without GPS (logged as unavailable).`);
       },
       { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
     );
@@ -287,8 +387,8 @@ export default function StaffWorkspace({ onNavigate }) {
           setSubmittingAction(false);
           return;
         }
-        if (evidencePhotos.length === 0) {
-          setPhotoError('At least 1 resolution photo is required as completion evidence.');
+        if (evidencePhotos.length < 2) {
+          setPhotoError(t('staffWorkspace.minAfterPhotosError'));
           setSubmittingAction(false);
           return;
         }
@@ -310,14 +410,28 @@ export default function StaffWorkspace({ onNavigate }) {
           if (resolutionGps.accuracy !== null && resolutionGps.accuracy !== undefined) {
             formData.append('gps_accuracy', String(resolutionGps.accuracy));
           }
-          formData.append('location_source', 'DEVICE_GPS');
+          formData.append('location_source', resolutionGps.location_source || 'DEVICE_GPS');
+          if (resolutionGps.captured_at) {
+            formData.append('location_captured_at', resolutionGps.captured_at);
+          }
+          if (resolutionGps.address) {
+            formData.append('completion_address', resolutionGps.address);
+          }
         }
         evidencePhotos.forEach((item) => {
           formData.append('photos', item.file, item.name);
         });
+        formData.append(
+          'photo_metadata',
+          JSON.stringify(evidencePhotos.map((p) => p.metadata || { capture_source: 'GALLERY_UPLOAD', is_watermarked: false }))
+        );
 
-        const res = await uploadCompletionEvidence(selectedCase.reference_no, formData);
+        setUploadProgress(0);
+        const res = await uploadCompletionEvidence(selectedCase.reference_no, formData, (pct) => {
+          setUploadProgress(pct);
+        });
         if (res.success) {
+          setUploadProgress(100);
           setActionSuccess(
             `Complaint ${selectedCase.reference_no} marked 'Resolved – Pending Verification'. Queued for administrative review and final closure.`
           );
@@ -332,6 +446,7 @@ export default function StaffWorkspace({ onNavigate }) {
             handleOpenCaseDetail(selectedCase);
           }
         } else {
+          setPhotoError(res.error || 'Failed to submit completion evidence. Please review and retry.');
           setError(res.error || 'Failed to submit completion evidence.');
         }
       } else if (modalType === 'note') {
@@ -387,29 +502,22 @@ export default function StaffWorkspace({ onNavigate }) {
   const inProgressCount = complaints.filter((c) => c.status === 'In Progress').length;
   const onHoldCount = complaints.filter((c) => c.status === 'On Hold').length;
   const pendingVerifyCount = complaints.filter((c) => c.status === 'Resolved - Pending Verification').length;
+  const closedCount = complaints.filter((c) => c.status === 'Closed').length;
 
   return (
     <div className="space-y-6">
       {/* Header */}
-      <div className="pb-2 border-b border-[#DCDDD4] flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-        <div>
-          <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-[#68716A]">
-            <Briefcase className="w-4 h-4 text-[#254A40]" />
-            <span>Field Operations & Enforcement Workspace</span>
-          </div>
-          <h1 className="text-2xl sm:text-3xl font-serif font-normal text-[#252C29] mt-0.5">
-            Staff Work Queue
-          </h1>
-          <p className="text-xs sm:text-sm text-[#68716A] mt-1">
-            Logged in as <strong>{user?.full_name || 'Staff Officer'}</strong> ({user?.department || 'Operations'} Department)
-          </p>
-        </div>
-
-        <Button size="sm" variant="outline" onClick={loadAssignedQueue}>
-          <RefreshCw className="w-3.5 h-3.5 mr-1" />
-          Refresh Queue
-        </Button>
-      </div>
+      <SectionHeader
+        index="05"
+        title={t('staffWorkspace.title')}
+        subtitle={t('staffWorkspace.subtitle')}
+        action={
+          <Button size="sm" variant="outline" onClick={loadAssignedQueue}>
+            <RefreshCw className="w-3.5 h-3.5 mr-1" />
+            {t('common.refresh')}
+          </Button>
+        }
+      />
 
       {actionSuccess && (
         <Notice variant="success" title="Status Updated">
@@ -423,51 +531,96 @@ export default function StaffWorkspace({ onNavigate }) {
         </Notice>
       )}
 
+      {/* Next Required Action Banner */}
+      {(() => {
+        const nextInProgress = myTasks.find((c) => c.status === 'In Progress');
+        const nextAssigned = myTasks.find((c) => c.status === 'Assigned');
+        const nextUnclaimed = unclaimedTasks[0];
+        return (
+          <div className="p-4 bg-[var(--sheet)] border-l-4 border-l-[var(--survey-green)] border border-[var(--rule)] rounded-[4px] flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+            <div className="space-y-0.5">
+              <div className="font-mono text-[10px] uppercase tracking-wider text-[var(--survey-green)] font-semibold">
+                {t('citizenUpgrade.nextActionTitle')}
+              </div>
+              <div className="text-sm font-serif text-[var(--ink)]">
+                {nextInProgress
+                  ? `${t('citizenUpgrade.nextActionUploadAfter')} ${nextInProgress.reference_no} (${nextInProgress.problem})`
+                  : nextAssigned
+                  ? `Start work on ${nextAssigned.reference_no} (${nextAssigned.problem})`
+                  : nextUnclaimed
+                  ? `${t('citizenUpgrade.nextActionClaimQueue')} (${unclaimedTasks.length})`
+                  : t('citizenUpgrade.nextActionAllClear')}
+              </div>
+            </div>
+            {nextInProgress ? (
+              <Button size="sm" variant="primary" className="min-h-[44px] shrink-0" onClick={() => handleOpenResolveModal(nextInProgress)}>
+                <Camera className="w-4 h-4 mr-1.5" /> Report Complete
+              </Button>
+            ) : nextAssigned ? (
+              <Button size="sm" variant="primary" className="min-h-[44px] shrink-0" onClick={() => handleStartWork(nextAssigned)}>
+                <Play className="w-4 h-4 mr-1.5" /> Start Work
+              </Button>
+            ) : nextUnclaimed ? (
+              <Button size="sm" variant="primary" className="min-h-[44px] shrink-0" onClick={() => handleStartWork(nextUnclaimed)}>
+                <Play className="w-4 h-4 mr-1.5" /> Claim &amp; Start
+              </Button>
+            ) : null}
+          </div>
+        );
+      })()}
+
       {/* Workload Stats */}
-      <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
         <StatCard
-          label="Pending Acknowledgement"
+          label={tStatus('Assigned')}
           value={assignedCount}
-          context="Assigned, waiting to start"
-          trend="Immediate Action"
+          context={t('staffWorkspace.assignedQueue')}
+          trend={tStatus('Assigned')}
           icon={Clock}
         />
         <StatCard
-          label="Active In-Progress"
+          label={t('staffWorkspace.inProgress')}
           value={inProgressCount}
-          context="Under field inspection"
-          trend="Operational"
+          context={tStatus('In Progress')}
+          trend={t('staffWorkspace.inProgress')}
           icon={Play}
         />
         <StatCard
-          label="Placed On Hold"
+          label={t('staffWorkspace.onHold')}
           value={onHoldCount}
-          context="Blockers or weather pauses"
-          trend="Paused"
+          context={tStatus('On Hold')}
+          trend={t('staffWorkspace.onHold')}
           icon={Pause}
         />
         <StatCard
-          label="Awaiting Admin Closure"
+          label={t('staffWorkspace.pendingVerify')}
           value={pendingVerifyCount}
-          context="Work reported completed"
-          trend="Pending Verification"
+          context={tStatus('Resolved - Pending Verification')}
+          trend={t('staffWorkspace.pendingVerify')}
           icon={CheckCircle2}
+        />
+        <StatCard
+          label={t('citizenUpgrade.staffCompletedCount')}
+          value={closedCount}
+          context={tStatus('Closed')}
+          trend={tStatus('Closed')}
+          icon={ShieldCheck}
         />
       </div>
 
       {/* Queue Segmentation Tabs */}
-      <div className="flex flex-wrap items-center gap-2 border-b border-[#DCDDD4] pb-2">
+      <div className="flex flex-wrap items-center gap-2 border-b border-[var(--rule)] pb-2">
         <button
           onClick={() => setActiveQueueTab('my_tasks')}
-          className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors flex items-center gap-1.5 cursor-pointer ${
+          className={`min-h-[40px] px-3 py-1.5 rounded-[4px] text-xs font-semibold transition-colors flex items-center gap-1.5 cursor-pointer ${
             activeQueueTab === 'my_tasks'
-              ? 'bg-[#254A40] text-white'
-              : 'bg-[#ECEAE2]/70 text-[#68716A] hover:bg-[#ECEAE2]'
+              ? 'bg-[var(--survey-green)] text-white'
+              : 'bg-[var(--sheet)] border border-[var(--rule)] text-[var(--ink-2)] hover:bg-[var(--paper)]'
           }`}
         >
-          <span>My Assigned Tasks</span>
-          <span className={`px-1.5 py-0.2 rounded-full text-[10px] ${
-            activeQueueTab === 'my_tasks' ? 'bg-white/20 text-white' : 'bg-[#DCDDD4] text-[#252C29]'
+          <span>{t('citizenUpgrade.staffTabMyTasks')}</span>
+          <span className={`px-1.5 py-0.5 rounded-[2px] font-mono text-[10px] ${
+            activeQueueTab === 'my_tasks' ? 'bg-white/20 text-white' : 'bg-[var(--paper)] text-[var(--ink)]'
           }`}>
             {myTasks.length}
           </span>
@@ -475,15 +628,15 @@ export default function StaffWorkspace({ onNavigate }) {
 
         <button
           onClick={() => setActiveQueueTab('unclaimed')}
-          className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors flex items-center gap-1.5 cursor-pointer ${
+          className={`min-h-[40px] px-3 py-1.5 rounded-[4px] text-xs font-semibold transition-colors flex items-center gap-1.5 cursor-pointer ${
             activeQueueTab === 'unclaimed'
-              ? 'bg-[#254A40] text-white'
-              : 'bg-[#ECEAE2]/70 text-[#68716A] hover:bg-[#ECEAE2]'
+              ? 'bg-[var(--survey-green)] text-white'
+              : 'bg-[var(--sheet)] border border-[var(--rule)] text-[var(--ink-2)] hover:bg-[var(--paper)]'
           }`}
         >
-          <span>Department Dispatch Queue</span>
-          <span className={`px-1.5 py-0.2 rounded-full text-[10px] ${
-            activeQueueTab === 'unclaimed' ? 'bg-white/20 text-white' : 'bg-[#DCDDD4] text-[#252C29]'
+          <span>{t('citizenUpgrade.staffTabDispatch')}</span>
+          <span className={`px-1.5 py-0.5 rounded-[2px] font-mono text-[10px] ${
+            activeQueueTab === 'unclaimed' ? 'bg-white/20 text-white' : 'bg-[var(--paper)] text-[var(--ink)]'
           }`}>
             {unclaimedTasks.length}
           </span>
@@ -491,56 +644,149 @@ export default function StaffWorkspace({ onNavigate }) {
 
         <button
           onClick={() => setActiveQueueTab('all')}
-          className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors flex items-center gap-1.5 cursor-pointer ${
+          className={`min-h-[40px] px-3 py-1.5 rounded-[4px] text-xs font-semibold transition-colors flex items-center gap-1.5 cursor-pointer ${
             activeQueueTab === 'all'
-              ? 'bg-[#254A40] text-white'
-              : 'bg-[#ECEAE2]/70 text-[#68716A] hover:bg-[#ECEAE2]'
+              ? 'bg-[var(--survey-green)] text-white'
+              : 'bg-[var(--sheet)] border border-[var(--rule)] text-[var(--ink-2)] hover:bg-[var(--paper)]'
           }`}
         >
-          <span>All {user?.department || ''} Work</span>
-          <span className={`px-1.5 py-0.2 rounded-full text-[10px] ${
-            activeQueueTab === 'all' ? 'bg-white/20 text-white' : 'bg-[#DCDDD4] text-[#252C29]'
+          <span>{t('citizenUpgrade.staffTabAll')} ({user?.department || ''})</span>
+          <span className={`px-1.5 py-0.5 rounded-[2px] font-mono text-[10px] ${
+            activeQueueTab === 'all' ? 'bg-white/20 text-white' : 'bg-[var(--paper)] text-[var(--ink)]'
           }`}>
             {complaints.length}
           </span>
         </button>
       </div>
 
-      {/* Assigned Tasks Table */}
+      {/* Assigned Tasks Table & Mobile Cards */}
       <Card
         title={
           activeQueueTab === 'my_tasks'
-            ? `My Assigned Field Tasks (${myTasks.length})`
+            ? `${t('citizenUpgrade.staffTabMyTasks')} (${myTasks.length})`
             : activeQueueTab === 'unclaimed'
-            ? `Unclaimed ${user?.department || ''} Department Queue (${unclaimedTasks.length})`
-            : `All ${user?.department || ''} Operations Complaints (${complaints.length})`
+            ? `${t('citizenUpgrade.staffTabDispatch')} (${unclaimedTasks.length})`
+            : `${t('citizenUpgrade.staffTabAll')} (${complaints.length})`
         }
-        subtitle="Operational tasks requiring inspection, work progress updates, or completion verification"
+        subtitle={t('staffWorkspace.subtitle')}
       >
         {loading ? (
-          <div className="py-12 text-center text-xs text-[#68716A]">
-            Loading assigned queue...
-          </div>
+          <SkeletonList rows={3} />
         ) : displayedTasks.length === 0 ? (
-          <div className="py-12 text-center text-xs text-[#68716A]">
-            {activeQueueTab === 'my_tasks'
-              ? 'You have no individually assigned tasks at this moment. You can claim open tickets from the Department Dispatch Queue tab.'
-              : activeQueueTab === 'unclaimed'
-              ? 'No unclaimed tickets in the departmental queue.'
-              : 'No complaints currently in this queue.'}
-          </div>
+          <EmptyState
+            title={t('staffWorkspace.assignedQueue')}
+            description={
+              activeQueueTab === 'my_tasks'
+                ? t('citizenUpgrade.nextActionClaimQueue')
+                : t('citizenUpgrade.nextActionAllClear')
+            }
+          />
         ) : (
-          <div className="overflow-x-auto -mx-5 -my-5">
+          <>
+          {/* Mobile Field Worker Card Stack (< md) */}
+          <div className="md:hidden space-y-3">
+            {displayedTasks.map((item) => {
+              const isAssignedToMe = item.assigned_staff_id === user?.id;
+              const isUnclaimedQueue = !item.assigned_staff_id;
+              const rowPriorityBorder =
+                item.priority === 'Emergency'
+                  ? 'border-l-4 border-l-[var(--brick)]'
+                  : item.priority === 'High'
+                  ? 'border-l-4 border-l-[var(--ochre)]'
+                  : 'border-l-4 border-l-[var(--rule)]';
+              return (
+                <div
+                  key={item.id}
+                  className={`p-4 bg-[var(--sheet)] border border-[var(--rule)] rounded-[4px] space-y-3 ${rowPriorityBorder}`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={() => handleOpenCaseDetail(item)}
+                      className="font-mono text-xs font-bold text-[var(--survey-green)] underline flex items-center gap-1 cursor-pointer"
+                    >
+                      <span>{item.reference_no}</span>
+                      <Eye className="w-3.5 h-3.5" />
+                    </button>
+                    <StatusBadge status={item.status} />
+                  </div>
+                  <div>
+                    <div className="font-serif font-semibold text-sm text-[var(--ink)]">{item.problem}</div>
+                    <div className="text-xs text-[var(--ink-2)] mt-0.5">{item.incident_address} {item.borough ? `• ${item.borough}` : ''}</div>
+                    {item.location_type && (
+                      <div className="text-[11px] text-[var(--ink-2)] mt-0.5">
+                        <span className="font-medium">{t('staffWorkspace.locationTypeLabel')}:</span> {item.location_type}
+                      </div>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-[var(--ink-2)]">
+                    <span>Priority: {item.priority}</span>
+                    {item.latitude && item.longitude && (
+                      <a
+                        href={`https://www.google.com/maps/search/?api=1&query=${item.latitude},${item.longitude}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-[var(--survey-green)] underline inline-flex items-center gap-1"
+                      >
+                        <ExternalLink className="w-3 h-3" /> {t('citizenUpgrade.openInMaps')}
+                      </a>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap gap-2 pt-2 border-t border-[var(--rule)]">
+                    {isUnclaimedQueue && (
+                      <Button size="sm" variant="primary" className="min-h-[48px] flex-1" onClick={() => handleStartWork(item)}>
+                        <Play className="w-4 h-4 mr-1" /> {t('citizenUpgrade.staffClaimStart')}
+                      </Button>
+                    )}
+                    {isAssignedToMe && item.status === 'Assigned' && (
+                      <Button size="sm" variant="primary" className="min-h-[48px] flex-1" onClick={() => handleStartWork(item)}>
+                        <Play className="w-4 h-4 mr-1" /> {t('citizenUpgrade.staffStartWork')}
+                      </Button>
+                    )}
+                    {isAssignedToMe && item.status === 'In Progress' && (
+                      <>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="min-h-[48px]"
+                          onClick={() => {
+                            setSelectedCase(item);
+                            setModalType('hold');
+                            setHoldReason('');
+                          }}
+                        >
+                          <Pause className="w-4 h-4 mr-1" /> {t('citizenUpgrade.staffPutOnHold')}
+                        </Button>
+                        <Button size="sm" variant="primary" className="min-h-[48px] flex-1" onClick={() => handleOpenResolveModal(item)}>
+                          <CheckCircle2 className="w-4 h-4 mr-1" /> {t('citizenUpgrade.staffReportComplete')}
+                        </Button>
+                      </>
+                    )}
+                    {isAssignedToMe && item.status === 'On Hold' && (
+                      <Button size="sm" variant="primary" className="min-h-[48px] flex-1" onClick={() => handleResumeWork(item)}>
+                        <Play className="w-4 h-4 mr-1" /> {t('citizenUpgrade.staffResumeWork')}
+                      </Button>
+                    )}
+                    <Button size="sm" variant="outline" className="min-h-[48px]" onClick={() => handleOpenCaseDetail(item)}>
+                      <Eye className="w-4 h-4" />
+                    </Button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          <div className="hidden md:block overflow-x-auto -mx-5 -my-5">
             <table className="w-full min-w-[1020px] text-left text-xs border-collapse">
               <thead>
-                <tr className="border-b border-[#DCDDD4] bg-[#ECEAE2]/60 text-[#68716A]">
-                  <th className="px-5 py-3 font-semibold w-[130px] whitespace-nowrap">Reference</th>
-                  <th className="px-3 py-3 font-semibold w-[200px]">Issue Details</th>
-                  <th className="px-3 py-3 font-semibold w-[170px]">Location</th>
-                  <th className="px-3 py-3 font-semibold w-[160px]">Assignment & Priority</th>
-                  <th className="px-3 py-3 font-semibold w-[140px]">Status</th>
-                  <th className="px-3 py-3 font-semibold w-[100px] whitespace-nowrap">AI Estimate</th>
-                  <th className="px-5 py-3 font-semibold text-right w-[240px] whitespace-nowrap">Workflow Actions</th>
+                <tr className="border-b border-[var(--rule)] bg-[var(--paper)] text-[var(--ink-2)]">
+                  <th className="px-5 py-3 font-mono text-[11px] uppercase tracking-wider w-[130px] whitespace-nowrap">{t('citizenDashboard.refLabel')}</th>
+                  <th className="px-3 py-3 font-mono text-[11px] uppercase tracking-wider w-[200px]">{t('common.category')}</th>
+                  <th className="px-3 py-3 font-mono text-[11px] uppercase tracking-wider w-[170px]">{t('common.location')}</th>
+                  <th className="px-3 py-3 font-mono text-[11px] uppercase tracking-wider w-[160px]">{t('common.priority')}</th>
+                  <th className="px-3 py-3 font-mono text-[11px] uppercase tracking-wider w-[140px]">{t('common.status')}</th>
+                  <th className="px-3 py-3 font-mono text-[11px] uppercase tracking-wider w-[100px] whitespace-nowrap">{t('citizenDashboard.etaLabel')}</th>
+                  <th className="px-5 py-3 font-mono text-[11px] uppercase tracking-wider text-right w-[240px] whitespace-nowrap">{t('common.actions')}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#ECEAE2]">
@@ -549,8 +795,15 @@ export default function StaffWorkspace({ onNavigate }) {
                   const isUnclaimedQueue = !item.assigned_staff_id;
                   const isAssignedToOther = item.assigned_staff_id && !isAssignedToMe;
 
+                  const rowPriorityBorder =
+                    item.priority === 'Emergency'
+                      ? 'border-l-4 border-l-[var(--brick)]'
+                      : item.priority === 'High'
+                      ? 'border-l-4 border-l-[var(--ochre)]'
+                      : 'border-l-4 border-l-transparent';
+
                   return (
-                    <tr key={item.id} className="hover:bg-[#F5F3ED]/80 transition-colors">
+                    <tr key={item.id} className={`hover:bg-[var(--paper)]/75 transition-colors ${rowPriorityBorder}`}>
                       <td className="px-5 py-3 font-mono font-semibold text-[#254A40] whitespace-nowrap">
                         <button
                           onClick={() => handleOpenCaseDetail(item)}
@@ -565,9 +818,11 @@ export default function StaffWorkspace({ onNavigate }) {
                         <div className="truncate font-semibold" title={item.problem}>{item.problem}</div>
                         <div className="text-[11px] text-[#68716A] truncate" title={item.problem_detail}>{item.problem_detail}</div>
                       </td>
-                      <td className="px-3 py-3 text-[#252C29] max-w-[170px]">
+                      <td className="px-3 py-3 text-[#252C29] max-w-[190px]">
                         <div className="truncate" title={item.incident_address}>{item.incident_address}</div>
-                        <div className="text-[11px] text-[#68716A] truncate">{item.borough} {item.incident_zip}</div>
+                        <div className="text-[11px] text-[#68716A] truncate">
+                          {item.borough} {item.incident_zip}{item.location_type ? ` • ${item.location_type}` : ''}
+                        </div>
                       </td>
                       <td className="px-3 py-3 max-w-[160px]">
                         <div className="flex flex-col gap-0.5">
@@ -596,19 +851,7 @@ export default function StaffWorkspace({ onNavigate }) {
                         </div>
                       </td>
                       <td className="px-3 py-3 whitespace-nowrap">
-                        <span className={`px-2 py-0.5 rounded text-[11px] font-medium inline-block ${
-                          item.status === 'Resolved - Pending Verification'
-                            ? 'bg-[#367454]/15 text-[#367454] border border-[#367454]/30'
-                            : item.status === 'In Progress'
-                            ? 'bg-[#254A40]/10 text-[#254A40]'
-                            : item.status === 'On Hold'
-                            ? 'bg-[#8F6A2A]/15 text-[#8F6A2A]'
-                            : item.status === 'Closed'
-                            ? 'bg-[#68716A]/15 text-[#68716A]'
-                            : 'bg-[#ECEAE2] text-[#68716A]'
-                        }`}>
-                          {item.status}
-                        </span>
+                        <StatusBadge status={item.status} />
                       </td>
                       <td className="px-3 py-3 font-mono text-[#254A40] whitespace-nowrap">
                         ~{item.predicted_duration_hours ? item.predicted_duration_hours.toFixed(1) : '—'} hrs
@@ -621,9 +864,9 @@ export default function StaffWorkspace({ onNavigate }) {
                               size="xs"
                               variant="primary"
                               onClick={() => handleStartWork(item)}
-                              title="Claim this ticket and start field inspection"
+                              title={t('citizenUpgrade.staffClaimStart')}
                             >
-                              <Play className="w-3 h-3 mr-1" /> Claim & Start
+                              <Play className="w-3 h-3 mr-1" /> {t('citizenUpgrade.staffClaimStart')}
                             </Button>
                           )}
 
@@ -634,7 +877,7 @@ export default function StaffWorkspace({ onNavigate }) {
                               variant="primary"
                               onClick={() => handleStartWork(item)}
                             >
-                              <Play className="w-3 h-3 mr-1" /> Start Work
+                              <Play className="w-3 h-3 mr-1" /> {t('citizenUpgrade.staffStartWork')}
                             </Button>
                           )}
 
@@ -649,14 +892,14 @@ export default function StaffWorkspace({ onNavigate }) {
                                   setHoldReason('');
                                 }}
                               >
-                                <Pause className="w-3 h-3 mr-1" /> On Hold
+                                <Pause className="w-3 h-3 mr-1" /> {t('citizenUpgrade.staffPutOnHold')}
                               </Button>
                               <Button
                                 size="xs"
                                 variant="primary"
                                 onClick={() => handleOpenResolveModal(item)}
                               >
-                                <CheckCircle2 className="w-3 h-3 mr-1" /> Report Complete
+                                <CheckCircle2 className="w-3 h-3 mr-1" /> {t('citizenUpgrade.staffReportComplete')}
                               </Button>
                             </>
                           )}
@@ -667,13 +910,13 @@ export default function StaffWorkspace({ onNavigate }) {
                               variant="primary"
                               onClick={() => handleResumeWork(item)}
                             >
-                              <Play className="w-3 h-3 mr-1" /> Resume Work
+                              <Play className="w-3 h-3 mr-1" /> {t('citizenUpgrade.staffResumeWork')}
                             </Button>
                           )}
 
                           {isAssignedToMe && item.status === 'Resolved - Pending Verification' && (
-                            <span className="text-[11px] text-[#367454] font-medium bg-[#367454]/10 px-2 py-0.5 rounded">
-                              Pending Admin Review
+                            <span className="text-[11px] text-[var(--leaf)] font-medium bg-[var(--leaf)]/10 px-2 py-0.5 rounded-[2px]">
+                              {t('citizenUpgrade.staffPendingAdmin')}
                             </span>
                           )}
 
@@ -715,17 +958,26 @@ export default function StaffWorkspace({ onNavigate }) {
               </tbody>
             </table>
           </div>
+          </>
         )}
       </Card>
 
-      {/* Case Details & Audit Timeline Drawer / Modal */}
-      {inspectingCase && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-xs p-4 overflow-y-auto">
-          <div className="bg-white border border-[#DCDDD4] rounded-xl max-w-2xl w-full p-6 space-y-5 shadow-2xl my-8 max-h-[90vh] overflow-y-auto">
-            {/* Drawer Header */}
-            <div className="flex items-start justify-between pb-3 border-b border-[#DCDDD4]">
-              <div>
-                <div className="flex items-center gap-2">
+      {/* Case Details & Audit Timeline Modal (Centered Desktop / Bottom Sheet Mobile, Sticky Header & Footer) */}
+      {inspectingCase && createPortal(
+        <div
+          className="fixed inset-0 z-[100] flex items-end sm:items-center justify-center bg-[#101820]/65 backdrop-blur-xs p-0 sm:p-4"
+          role="dialog"
+          aria-modal="true"
+          onClick={() => setInspectingCase(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-[var(--sheet)] border border-[var(--rule)] rounded-t-[8px] sm:rounded-[6px] w-full sm:w-[min(740px,calc(100vw-32px))] max-h-[95dvh] sm:max-h-[calc(100dvh-32px)] flex flex-col overflow-hidden shadow-2xl"
+          >
+            {/* A. Sticky Header */}
+            <div className="shrink-0 px-5 py-3.5 border-b border-[var(--rule)] bg-[var(--paper)]/70 flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
                   <span className="font-mono text-sm font-bold text-[#254A40]">
                     {inspectingCase.reference_no}
                   </span>
@@ -736,231 +988,305 @@ export default function StaffWorkspace({ onNavigate }) {
                       ? 'bg-[#C59A52]/15 text-[#8F6A2A]'
                       : 'bg-[#ECEAE2] text-[#68716A]'
                   }`}>
-                    {inspectingCase.priority} Priority
+                    {inspectingCase.priority}
                   </span>
-                  <span className="px-2 py-0.5 rounded text-[10px] font-medium bg-[#254A40]/10 text-[#254A40]">
-                    {inspectingCase.status}
-                  </span>
+                  <StatusBadge status={inspectingCase.status} />
                 </div>
-                <h3 className="text-base font-serif font-bold text-[#252C29] mt-1">
+                <h3 className="text-base font-serif font-bold text-[var(--ink)] mt-1 truncate">
                   {inspectingCase.problem}
                 </h3>
-                <span className="text-xs text-[#68716A]">
-                  {inspectingCase.problem_detail} — {inspectingCase.incident_address}, {inspectingCase.borough}
-                </span>
+                <p className="text-xs text-[var(--ink-2)] truncate">
+                  {inspectingCase.problem_detail} — {inspectingCase.incident_address}{inspectingCase.borough ? `, ${inspectingCase.borough}` : ''}
+                </p>
               </div>
               <button
+                type="button"
+                aria-label={t('common.close')}
                 onClick={() => setInspectingCase(null)}
-                className="text-[#68716A] hover:text-[#252C29] p-1 rounded cursor-pointer"
-                title="Close"
+                className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-[4px] text-[var(--ink-2)] hover:text-[var(--ink)] hover:bg-[var(--paper)] cursor-pointer shrink-0"
+                title={t('common.close')}
               >
-                <X className="w-5 h-5" />
+                <X className="w-4 h-4" />
               </button>
             </div>
 
-            {detailLoading ? (
-              <div className="py-8 text-center text-xs text-[#68716A]">
-                Loading complaint details and timeline...
-              </div>
-            ) : caseDetail ? (
-              <div className="space-y-4">
-                {/* Check for Admin Rejection in History */}
-                {(() => {
-                  const hist = caseDetail.history || [];
-                  const lastRej = [...hist].reverse().find((h) => h.action === 'Resolution Rejected');
-                  if (lastRej && caseDetail.complaint.status === 'In Progress') {
-                    return (
-                      <div className="p-3.5 bg-[#C59A52]/15 border border-[#C59A52]/40 rounded-lg text-xs space-y-1">
-                        <div className="font-semibold text-[#8F6A2A] flex items-center gap-1.5">
-                          <AlertTriangle className="w-4 h-4 text-[#8F6A2A]" />
-                          Action Required: Admin Rejected Previous Resolution
+            {/* B/C/D. Scrollable Body */}
+            <div ref={detailBodyRef} className="flex-1 min-h-0 overflow-y-auto px-5 py-4 space-y-4">
+              {detailLoading ? (
+                <div className="py-8 text-center text-xs text-[var(--ink-2)]">
+                  {t('staffWorkspace.loadingDetails')}
+                </div>
+              ) : caseDetail ? (
+                <>
+                  {/* Check for Admin Rejection in History */}
+                  {(() => {
+                    const hist = caseDetail.history || [];
+                    const lastRej = [...hist].reverse().find((h) => h.action === 'Resolution Rejected');
+                    if (lastRej && caseDetail.complaint.status === 'In Progress') {
+                      return (
+                        <div className="p-3.5 bg-[#B5452B]/10 border-l-2 border-l-[#B5452B] border border-[#B5452B]/35 rounded-[2px] text-xs space-y-1">
+                          <div className="font-semibold text-[#B5452B] flex items-center gap-1.5">
+                            <AlertTriangle className="w-4 h-4 text-[#B5452B]" />
+                            {t('staffWorkspace.reworkAlertTitle')}
+                          </div>
+                          <p className="text-[var(--ink)]">
+                            <strong>{t('staffWorkspace.reworkPrevReason')}</strong> {lastRej.comment || 'Field rework required.'}
+                          </p>
+                          <span className="text-[11px] font-mono text-[var(--ink-2)] block">
+                            {lastRej.created_at} • {lastRej.actor_name}
+                          </span>
                         </div>
-                        <p className="text-[#252C29]">
-                          <strong>Rejection Reason:</strong> {lastRej.comment || 'Field rework required.'}
-                        </p>
-                        <span className="text-[11px] text-[#68716A] block">
-                          Recorded on {lastRej.created_at} by {lastRej.actor_name}. Please perform field corrections and submit fresh evidence.
+                      );
+                    }
+                    return null;
+                  })()}
+
+                  {/* Citizen Description */}
+                  <div>
+                    <h4 className="text-xs font-semibold text-[var(--ink)] mb-1">
+                      {t('staffWorkspace.citizenDescriptionLabel')}
+                    </h4>
+                    <p className="text-xs text-[var(--ink)] p-3 bg-white border border-[var(--rule)] rounded-[4px] leading-relaxed">
+                      {caseDetail.complaint.description || t('staffWorkspace.noDescription')}
+                    </p>
+                  </div>
+
+                  {/* Compact Complaint Summary Grid */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 p-3.5 bg-[var(--paper)] rounded-[4px] border border-[var(--rule)] text-xs">
+                    <div>
+                      <span className="text-[11px] text-[var(--ink-2)] block">{t('staffWorkspace.departmentLabel')}</span>
+                      <span className="font-semibold text-[var(--ink)]">
+                        {caseDetail.complaint.assigned_department || t('staffWorkspace.unassigned')}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-[11px] text-[var(--ink-2)] block">{t('staffWorkspace.assignedOfficerLabel')}</span>
+                      <span className="font-semibold text-[var(--ink)]">
+                        {caseDetail.complaint.assigned_staff_name || t('staffWorkspace.unassigned')}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-[11px] text-[var(--ink-2)] block">{t('staffWorkspace.reportedOnLabel')}</span>
+                      <span className="font-semibold text-[var(--ink)] font-mono">{caseDetail.complaint.created_at}</span>
+                    </div>
+                    <div>
+                      <span className="text-[11px] text-[var(--ink-2)] block">{t('staffWorkspace.locationTypeLabel')}</span>
+                      <span className="font-semibold text-[#254A40]">
+                        {caseDetail.complaint.location_type || '—'}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-[11px] text-[var(--ink-2)] block">{t('staffWorkspace.boroughLabel')}</span>
+                      <span className="font-semibold text-[var(--ink)]">
+                        {caseDetail.complaint.borough || '—'}
+                        {caseDetail.complaint.ward ? ` (${caseDetail.complaint.ward})` : ''}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-[11px] text-[var(--ink-2)] block">{t('staffWorkspace.zipLabel')}</span>
+                      <span className="font-semibold text-[var(--ink)] font-mono">
+                        {caseDetail.complaint.incident_zip || '—'}
+                      </span>
+                    </div>
+                    <div className="sm:col-span-2">
+                      <span className="text-[11px] text-[var(--ink-2)] block">{t('staffWorkspace.addressLabel')}</span>
+                      <span className="font-semibold text-[var(--ink)]">
+                        {caseDetail.complaint.incident_address || '—'}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-[11px] text-[var(--ink-2)] block">{t('staffWorkspace.aiEstimateLabel')}</span>
+                      <span className="font-semibold font-mono text-[#254A40]">
+                        ~{caseDetail.complaint.predicted_duration_hours ? caseDetail.complaint.predicted_duration_hours.toFixed(1) : '—'} hrs
+                      </span>
+                    </div>
+                    <div className="sm:col-span-2 lg:col-span-3 pt-2 border-t border-[var(--rule)]">
+                      <span className="text-[11px] text-[var(--ink-2)] block mb-0.5">{t('staffWorkspace.gpsLabel')}</span>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-mono text-[var(--ink)]">
+                          {caseDetail.complaint.latitude != null && caseDetail.complaint.longitude != null
+                            ? `${Number(caseDetail.complaint.latitude).toFixed(4)}, ${Number(caseDetail.complaint.longitude).toFixed(4)}`
+                            : t('staffWorkspace.notProvided')}
                         </span>
+                        {caseDetail.complaint.location_source && (
+                          <span className="px-1.5 py-0.5 rounded bg-white border border-[var(--rule)] font-mono text-[10px] text-[var(--ink-2)]">
+                            {caseDetail.complaint.location_source}
+                            {caseDetail.complaint.gps_accuracy ? ` (±${Math.round(caseDetail.complaint.gps_accuracy)}m)` : ''}
+                          </span>
+                        )}
+                        {caseDetail.complaint.latitude != null && caseDetail.complaint.longitude != null && (
+                          <a
+                            href={`https://www.google.com/maps/search/?api=1&query=${caseDetail.complaint.latitude},${caseDetail.complaint.longitude}`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 text-[11px] font-mono font-semibold text-[var(--survey-green)] underline hover:text-[var(--survey-green-ink)]"
+                          >
+                            <ExternalLink className="w-3 h-3" />
+                            {t('citizenUpgrade.openInMaps')}
+                          </a>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Completion Details (if present) */}
+                  {caseDetail.complaint.resolution_notes && (
+                    <div className="p-3 bg-[#367454]/10 border border-[#367454]/30 rounded-[4px] text-xs space-y-1">
+                      <span className="font-semibold text-[#367454] block">{t('staffWorkspace.fieldCompletionReport')}</span>
+                      <p className="text-[var(--ink)]">{caseDetail.complaint.resolution_notes}</p>
+                      {caseDetail.complaint.completion_details && (
+                        <p className="text-[var(--ink-2)] text-[11px]">
+                          <strong>{t('staffWorkspace.techDetailsPrefix')}</strong> {caseDetail.complaint.completion_details}
+                        </p>
+                      )}
+                    </div>
+                  )}
+
+                  {/* C. Uploaded Evidence Gallery (Separated Citizen BEFORE & Worker AFTER) */}
+                  {caseDetail.evidence && caseDetail.evidence.length > 0 && (() => {
+                    const beforeList = caseDetail.before_evidence || caseDetail.evidence.filter((e) => e.evidence_stage === 'CITIZEN_BEFORE');
+                    const afterList = caseDetail.after_evidence || caseDetail.evidence.filter((e) => e.evidence_stage !== 'CITIZEN_BEFORE');
+                    return (
+                      <div className="space-y-3">
+                        {beforeList.length > 0 && (
+                          <div>
+                            <h4 className="text-xs font-semibold text-[var(--ink)] mb-2 flex items-center justify-between">
+                              <span className="flex items-center gap-1.5">
+                                <ImageIcon className="w-3.5 h-3.5 text-[#8F6A2A]" />
+                                {t('staffWorkspace.citizenBeforePhotos', { count: beforeList.length })}
+                              </span>
+                              <span className="text-[11px] text-[var(--ink-2)] font-normal">{t('common.view')}</span>
+                            </h4>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                              {beforeList.map((ev) => (
+                                <EvidencePlate
+                                  key={ev.id}
+                                  evidence={ev}
+                                  stageLabel="BEFORE"
+                                  onClick={() => setZoomedImage(ev)}
+                                />
+                              ))}
+                            </div>
+                          </div>
+                        )}
+
+                        {afterList.length > 0 && (
+                          <div>
+                            <h4 className="text-xs font-semibold text-[var(--ink)] mb-2 flex items-center justify-between">
+                              <span className="flex items-center gap-1.5">
+                                <ImageIcon className="w-3.5 h-3.5 text-[var(--survey-green)]" />
+                                {t('staffWorkspace.workerAfterPhotos', { count: afterList.length })}
+                              </span>
+                              <span className="text-[11px] text-[var(--ink-2)] font-normal">{t('common.view')}</span>
+                            </h4>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                              {afterList.map((ev) => (
+                                <EvidencePlate
+                                  key={ev.id}
+                                  evidence={ev}
+                                  stageLabel="AFTER"
+                                  onClick={() => setZoomedImage(ev)}
+                                />
+                              ))}
+                            </div>
+                          </div>
+                        )}
                       </div>
                     );
-                  }
-                  return null;
-                })()}
+                  })()}
 
-                {/* Complaint Meta Grid */}
-                <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 p-3 bg-[#F5F3ED] rounded-lg text-xs">
+                  {/* D. Chronological Audit Timeline (single modal scroll, no nested scrollbar) */}
                   <div>
-                    <span className="text-[11px] text-[#68716A] block">Department</span>
-                    <span className="font-semibold text-[#252C29]">{caseDetail.complaint.assigned_department || 'Unassigned'}</span>
-                  </div>
-                  <div>
-                    <span className="text-[11px] text-[#68716A] block">Assigned Officer</span>
-                    <span className="font-semibold text-[#252C29]">{caseDetail.complaint.assigned_staff_name || 'Unassigned'}</span>
-                  </div>
-                  <div>
-                    <span className="text-[11px] text-[#68716A] block">Channel</span>
-                    <span className="font-semibold text-[#252C29]">{caseDetail.complaint.channel || 'ONLINE'}</span>
-                  </div>
-                  <div>
-                    <span className="text-[11px] text-[#68716A] block">Reported On</span>
-                    <span className="font-semibold text-[#252C29]">{caseDetail.complaint.created_at}</span>
-                  </div>
-                  <div>
-                    <span className="text-[11px] text-[#68716A] block">AI Turnaround Estimate</span>
-                    <span className="font-semibold font-mono text-[#254A40]">
-                      ~{caseDetail.complaint.predicted_duration_hours ? caseDetail.complaint.predicted_duration_hours.toFixed(1) : '—'} hrs
-                    </span>
-                  </div>
-                  <div>
-                    <span className="text-[11px] text-[#68716A] block">Coordinates</span>
-                    <span className="font-mono text-[#252C29]">
-                      {caseDetail.complaint.latitude ? `${caseDetail.complaint.latitude.toFixed(4)}, ${caseDetail.complaint.longitude.toFixed(4)}` : 'None'}
-                    </span>
-                  </div>
-                </div>
-
-                {/* Description */}
-                <div>
-                  <h4 className="text-xs font-semibold text-[#252C29] mb-1">Citizen Description</h4>
-                  <p className="text-xs text-[#252C29] p-3 bg-white border border-[#DCDDD4] rounded-md">
-                    {caseDetail.complaint.description || 'No description provided.'}
-                  </p>
-                </div>
-
-                {/* Completion Details (if present) */}
-                {caseDetail.complaint.resolution_notes && (
-                  <div className="p-3 bg-[#367454]/10 border border-[#367454]/30 rounded-lg text-xs space-y-1">
-                    <span className="font-semibold text-[#367454] block">Field Completion Report</span>
-                    <p className="text-[#252C29]">{caseDetail.complaint.resolution_notes}</p>
-                    {caseDetail.complaint.completion_details && (
-                      <p className="text-[#68716A] text-[11px]">
-                        <strong>Technical Details:</strong> {caseDetail.complaint.completion_details}
-                      </p>
-                    )}
-                  </div>
-                )}
-
-                {/* Uploaded Evidence Gallery (Phase 3 Stage 2 Authenticated Viewing) */}
-                {caseDetail.evidence && caseDetail.evidence.length > 0 && (
-                  <div>
-                    <h4 className="text-xs font-semibold text-[#252C29] mb-2 flex items-center justify-between">
-                      <span className="flex items-center gap-1.5">
-                        <ImageIcon className="w-3.5 h-3.5 text-[#254A40]" />
-                        Completion Evidence Photos ({caseDetail.evidence.length})
-                      </span>
-                      <span className="text-[11px] text-[#68716A] font-normal">Click photo to zoom</span>
+                    <h4 className="text-xs font-semibold text-[var(--ink)] mb-2">
+                      {t('staffWorkspace.auditTimeline')}
                     </h4>
-                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                      {caseDetail.evidence.map((ev) => (
-                        <div
-                          key={ev.id}
-                          onClick={() => setZoomedImage(ev)}
-                          className="group relative border border-[#DCDDD4] rounded-lg overflow-hidden bg-black/5 hover:border-[#254A40] transition-colors cursor-pointer"
-                        >
-                          <AuthenticatedImage
-                            evidenceId={ev.id}
-                            alt={ev.original_filename}
-                            className="w-full h-24 object-cover group-hover:scale-105 transition-transform"
-                          />
-                          <div className="p-1.5 bg-white text-[10px] space-y-0.5">
-                            <span className="truncate block font-medium text-[#252C29]" title={ev.original_filename}>
-                              {ev.original_filename}
-                            </span>
-                            <span className="text-[#68716A] block">
-                              {(ev.file_size / 1024).toFixed(0)} KB • {ev.created_at ? ev.created_at.substring(5, 16) : ''}
-                            </span>
+                    <div className="space-y-2">
+                      {(caseDetail.history || []).map((h) => (
+                        <div key={h.id} className="p-2.5 bg-white border border-[var(--rule)] rounded-[4px] text-xs space-y-1">
+                          <div className="flex items-center justify-between gap-2 text-[11px]">
+                            <span className="font-semibold text-[#254A40]">{h.action}</span>
+                            <span className="text-[var(--ink-2)] font-mono shrink-0">{h.created_at}</span>
                           </div>
+                          {h.comment && (
+                            <p className="text-[var(--ink)] text-[11px]">{h.comment}</p>
+                          )}
+                          <span className="text-[10px] text-[var(--ink-2)] block">
+                            {h.actor_name} ({h.actor_role})
+                          </span>
                         </div>
                       ))}
                     </div>
                   </div>
-                )}
-
-                {/* Chronological Audit Timeline */}
-                <div>
-                  <h4 className="text-xs font-semibold text-[#252C29] mb-2">Audit History Timeline</h4>
-                  <div className="space-y-2 max-h-48 overflow-y-auto pr-1">
-                    {(caseDetail.history || []).map((h) => (
-                      <div key={h.id} className="p-2.5 bg-white border border-[#DCDDD4] rounded-md text-xs space-y-1">
-                        <div className="flex items-center justify-between text-[11px]">
-                          <span className="font-semibold text-[#254A40]">{h.action}</span>
-                          <span className="text-[#68716A] font-mono">{h.created_at}</span>
-                        </div>
-                        {h.comment && (
-                          <p className="text-[#252C29] text-[11px]">{h.comment}</p>
-                        )}
-                        <span className="text-[10px] text-[#68716A] block">
-                          by {h.actor_name} ({h.actor_role})
-                        </span>
-                      </div>
-                    ))}
-                  </div>
+                </>
+              ) : (
+                <div className="py-8 text-center text-xs text-[#B4483E]">
+                  {t('staffWorkspace.failedDetails')}
                 </div>
+              )}
+            </div>
 
-                {/* Workflow Actions from Drawer */}
-                <div className="pt-3 border-t border-[#DCDDD4] flex flex-wrap items-center justify-end gap-2">
-                  {caseDetail.complaint.assigned_staff_id === user?.id && caseDetail.complaint.status === 'Assigned' && (
-                    <Button size="sm" variant="primary" onClick={() => handleStartWork(caseDetail.complaint)}>
-                      <Play className="w-3.5 h-3.5 mr-1" /> Start Work
-                    </Button>
-                  )}
-                  {caseDetail.complaint.assigned_staff_id === user?.id && caseDetail.complaint.status === 'On Hold' && (
-                    <Button size="sm" variant="primary" onClick={() => handleResumeWork(caseDetail.complaint)}>
-                      <Play className="w-3.5 h-3.5 mr-1" /> Resume Work
-                    </Button>
-                  )}
-                  {caseDetail.complaint.assigned_staff_id === user?.id && caseDetail.complaint.status === 'In Progress' && (
-                    <>
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        onClick={() => {
-                          setSelectedCase(caseDetail.complaint);
-                          setModalType('hold');
-                        }}
-                      >
-                        <Pause className="w-3.5 h-3.5 mr-1" /> Put On Hold
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="primary"
-                        onClick={() => handleOpenResolveModal(caseDetail.complaint)}
-                      >
-                        <CheckCircle2 className="w-3.5 h-3.5 mr-1" /> Report Complete & Upload Evidence
-                      </Button>
-                    </>
-                  )}
-                  {caseDetail.complaint.status === 'Resolved - Pending Verification' && (
-                    <span className="text-xs text-[#367454] bg-[#367454]/10 px-3 py-1.5 rounded-md font-medium flex items-center gap-1.5">
-                      <ShieldCheck className="w-4 h-4" /> Awaiting Administrative Verification & Closure
-                    </span>
-                  )}
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    onClick={() => {
-                      if (onNavigate) {
-                        onNavigate('track', caseDetail.complaint.reference_no);
-                      }
-                    }}
-                  >
-                    <ExternalLink className="w-3.5 h-3.5 mr-1" /> Public Tracker
+            {/* E. Sticky Footer with Authorised Worker Actions */}
+            {caseDetail && (
+              <div className="shrink-0 px-5 py-3 border-t border-[var(--rule)] bg-[var(--sheet)] flex flex-wrap items-center justify-end gap-2">
+                {caseDetail.complaint.assigned_staff_id === user?.id && caseDetail.complaint.status === 'Assigned' && (
+                  <Button size="sm" variant="primary" onClick={() => handleStartWork(caseDetail.complaint)}>
+                    <Play className="w-3.5 h-3.5 mr-1" /> {t('citizenUpgrade.staffStartWork')}
                   </Button>
-                </div>
-              </div>
-            ) : (
-              <div className="py-8 text-center text-xs text-[#B4483E]">
-                Failed to load case details.
+                )}
+                {caseDetail.complaint.assigned_staff_id === user?.id && caseDetail.complaint.status === 'On Hold' && (
+                  <Button size="sm" variant="primary" onClick={() => handleResumeWork(caseDetail.complaint)}>
+                    <Play className="w-3.5 h-3.5 mr-1" /> {t('citizenUpgrade.staffResumeWork')}
+                  </Button>
+                )}
+                {caseDetail.complaint.assigned_staff_id === user?.id && caseDetail.complaint.status === 'In Progress' && (
+                  <>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => {
+                        setSelectedCase(caseDetail.complaint);
+                        setModalType('hold');
+                        setHoldReason('');
+                      }}
+                    >
+                      <Pause className="w-3.5 h-3.5 mr-1" /> {t('citizenUpgrade.staffPutOnHold')}
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      onClick={() => handleOpenResolveModal(caseDetail.complaint)}
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5 mr-1" /> {t('staffWorkspace.reportComplete')}
+                    </Button>
+                  </>
+                )}
+                {caseDetail.complaint.status === 'Resolved - Pending Verification' && (
+                  <span className="text-xs text-[#367454] bg-[#367454]/10 px-3 py-1.5 rounded-[4px] font-medium flex items-center gap-1.5 mr-auto">
+                    <ShieldCheck className="w-4 h-4 shrink-0" /> {t('staffWorkspace.awaitingVerification')}
+                  </span>
+                )}
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => {
+                    if (onNavigate) {
+                      onNavigate('track', caseDetail.complaint.reference_no);
+                    }
+                  }}
+                >
+                  <ExternalLink className="w-3.5 h-3.5 mr-1" /> {t('staffWorkspace.publicTracker')}
+                </Button>
               </div>
             )}
           </div>
-        </div>
+        </div>,
+        document.body
       )}
 
       {/* Zoomed Image Lightbox */}
-      {zoomedImage && (
+      {zoomedImage && createPortal(
         <div
-          className="fixed inset-0 z-60 flex items-center justify-center bg-black/80 backdrop-blur-xs p-4"
+          className="fixed inset-0 z-[110] flex items-center justify-center bg-black/80 backdrop-blur-xs p-4"
           onClick={() => setZoomedImage(null)}
         >
           <div className="max-w-3xl w-full bg-white rounded-xl overflow-hidden shadow-2xl p-4 space-y-3" onClick={(e) => e.stopPropagation()}>
@@ -987,33 +1313,46 @@ export default function StaffWorkspace({ onNavigate }) {
               <span>Uploaded: {zoomedImage.created_at}</span>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
 
-      {/* Main Operational Action Modal (Hold, Note, or Phase 3 Stage 2 Evidence Upload) */}
-      {modalType && selectedCase && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-xs p-4 overflow-y-auto">
-          <div className="bg-white border border-[#DCDDD4] rounded-xl max-w-lg w-full p-6 space-y-4 shadow-2xl my-8 max-h-[90vh] overflow-y-auto">
-            <div className="flex items-start justify-between border-b border-[#DCDDD4] pb-3">
-              <div>
-                <h3 className="text-base font-serif font-bold text-[#252C29]">
-                  {modalType === 'hold' && `Pause Work: ${selectedCase.reference_no}`}
-                  {modalType === 'resolve' && `Field Completion & Evidence: ${selectedCase.reference_no}`}
-                  {modalType === 'note' && `Add Progress Note: ${selectedCase.reference_no}`}
+      {/* Main Operational Action Modal (Hold, Note, or Phase 3 Stage 2 Evidence Upload) via Portal */}
+      {modalType && selectedCase && createPortal(
+        <div
+          className="fixed inset-0 z-[100] flex items-end sm:items-center justify-center bg-[#101820]/65 backdrop-blur-xs p-0 sm:p-4"
+          role="dialog"
+          aria-modal="true"
+          onClick={() => !submittingAction && setModalType(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-[var(--sheet)] border border-[var(--rule)] rounded-t-[6px] sm:rounded-[6px] w-full sm:w-[min(680px,calc(100vw-32px))] max-h-[95dvh] sm:max-h-[calc(100dvh-32px)] flex flex-col overflow-hidden shadow-2xl"
+          >
+            {/* Sticky Header */}
+            <div className="shrink-0 flex items-start justify-between border-b border-[var(--rule)] px-5 py-3 bg-[var(--paper)]/70">
+              <div className="min-w-0">
+                <h3 className="text-base font-serif font-bold text-[var(--ink)] truncate">
+                  {modalType === 'hold' && t('staffWorkspace.modalHoldTitle', { ref: selectedCase.reference_no })}
+                  {modalType === 'resolve' && t('staffWorkspace.modalResolveTitle', { ref: selectedCase.reference_no })}
+                  {modalType === 'note' && t('staffWorkspace.modalNoteTitle', { ref: selectedCase.reference_no })}
                 </h3>
-                <span className="text-xs text-[#68716A]">
+                <span className="text-xs text-[var(--ink-2)] truncate block">
                   {selectedCase.problem} • {selectedCase.incident_address}
                 </span>
               </div>
               <button
+                type="button"
+                aria-label={t('common.close')}
                 onClick={() => setModalType(null)}
-                className="text-[#68716A] hover:text-[#252C29] p-1 cursor-pointer"
+                className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-[4px] text-[var(--ink-2)] hover:text-[var(--ink)] hover:bg-[var(--paper)] p-1 cursor-pointer shrink-0"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            <form onSubmit={handleModalSubmit} className="space-y-4">
+            <form onSubmit={handleModalSubmit} className="flex flex-col flex-1 min-h-0">
+              <div ref={actionModalBodyRef} className="flex-1 min-h-0 overflow-y-auto px-5 py-3.5 space-y-3">
               {/* Case 1: Hold Modal */}
               {modalType === 'hold' && (
                 <>
@@ -1083,48 +1422,54 @@ export default function StaffWorkspace({ onNavigate }) {
                     </div>
                   )}
 
-                  {/* Required Work Report Notes */}
+                  {/* Required Work Report Notes (with Reusable Voice-to-Text) */}
                   <div>
                     <label className="block text-xs font-semibold text-[#252C29] mb-1">
-                      Field Resolution Report <span className="text-[#B4483E]">*</span>
+                      {t('staffWorkspace.reportLabel')} <span className="text-[#B4483E]">*</span>
                     </label>
-                    <textarea
+                    <VoiceInput
+                      name="resolutionNotes"
                       value={resolutionNotes}
                       onChange={(e) => setResolutionNotes(e.target.value)}
-                      rows={3}
-                      placeholder="Detail exact corrective actions completed (e.g. Cleared 2 catch basins, resurfaced 15 ft of asphalt, tested drainage flow)..."
-                      className="w-full text-xs px-3 py-2 bg-white border border-[#DCDDD4] rounded-md focus:border-[#254A40] text-[#252C29]"
+                      rows={2}
+                      placeholder={t('staffWorkspace.reportPlaceholder')}
                       required
                       minLength={5}
+                      ariaLabel={t('staffWorkspace.reportLabel')}
                     />
                     <div className="flex items-center justify-between text-[11px] text-[#68716A] mt-1">
-                      <span>Minimum 5 characters required</span>
-                      <span>{resolutionNotes.length} characters</span>
+                      <span>{t('staffWorkspace.minCharsHint')}</span>
+                      <span>{t('staffWorkspace.charsCount', { count: resolutionNotes.length })}</span>
                     </div>
                   </div>
 
                   {/* Optional Technical Details */}
                   <div>
                     <label className="block text-xs font-semibold text-[#252C29] mb-1">
-                      Technical Completion Details (Optional)
+                      {t('staffWorkspace.techDetailsLabel')}
                     </label>
                     <input
                       type="text"
                       value={completionDetails}
                       onChange={(e) => setCompletionDetails(e.target.value)}
-                      placeholder="e.g. Work Order #4092, Crew of 3, 1.5 tons asphalt, Water pressure 65 psi"
+                      placeholder={t('staffWorkspace.techDetailsPlaceholder')}
                       className="w-full text-xs px-3 py-2 bg-white border border-[#DCDDD4] rounded-md focus:border-[#254A40] text-[#252C29]"
                     />
                   </div>
 
-                  {/* 1–5 Photos Upload Section */}
+                  {/* 2–5 Photos Upload Section */}
                   <div>
+                    <div className="p-2.5 mb-2 rounded-md bg-[#C59A52]/10 border border-[#C59A52]/30 text-xs text-[#252C29]">
+                      {t('staffWorkspace.mandatoryAfterNotice')} <span className="text-[#B4483E] font-bold">*</span>
+                    </div>
                     <div className="flex items-center justify-between mb-1">
                       <label className="text-xs font-semibold text-[#252C29]">
-                        Completion Evidence Photos <span className="text-[#B4483E]">*</span>
+                        {t('staffWorkspace.afterPhotosLabel')} <span className="text-[#B4483E]">*</span>
                       </label>
-                      <span className="text-[11px] text-[#68716A]">
-                        {evidencePhotos.length}/5 photos attached
+                      <span className={`text-[11px] font-mono font-semibold ${evidencePhotos.length >= 2 ? 'text-[#367454]' : 'text-[#B4483E]'}`}>
+                        {evidencePhotos.length < 2
+                          ? `${evidencePhotos.length}/2 (${t('staffWorkspace.minTwoRequiredShort')})`
+                          : t('staffWorkspace.afterPhotosCount', { count: evidencePhotos.length })}
                       </span>
                     </div>
 
@@ -1134,6 +1479,31 @@ export default function StaffWorkspace({ onNavigate }) {
                         <span>{photoError}</span>
                       </div>
                     )}
+
+                    {submittingAction && (
+                      <div className="p-2 mb-2 bg-[#ECEAE2]/50 border border-[#DCDDD4] rounded text-xs space-y-1">
+                        <div className="flex justify-between text-[#254A40] font-medium">
+                          <span>{t('staffWorkspace.uploadingAfter')}</span>
+                          <span className="font-mono">{uploadProgress}%</span>
+                        </div>
+                        <div className="w-full h-1.5 bg-[#DCDDD4] rounded-full overflow-hidden">
+                          <div
+                            className="h-full bg-[#254A40] transition-all duration-200"
+                            style={{ width: `${uploadProgress}%` }}
+                          />
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Live Photo Counter */}
+                    <div className="flex items-center justify-between text-xs px-2.5 py-1.5 bg-[var(--paper)] border border-[var(--rule)] rounded-[4px] mb-2">
+                      <span className={`font-mono font-semibold ${evidencePhotos.length >= 2 ? 'text-[var(--leaf)]' : 'text-[#8A5A00]'}`}>
+                        {t('citizenUpgrade.afterPhotoCounter', { count: evidencePhotos.length })}
+                      </span>
+                      {evidencePhotos.length < 2 && (
+                        <span className="text-[11px] text-[var(--brick)] font-medium">Min 2</span>
+                      )}
+                    </div>
 
                     {/* Previews Grid */}
                     {evidencePhotos.length > 0 && (
@@ -1162,44 +1532,54 @@ export default function StaffWorkspace({ onNavigate }) {
                       </div>
                     )}
 
-                    {/* File Input Box */}
+                    {/* Gallery & Camera Controls */}
                     {evidencePhotos.length < 5 && (
-                      <label className="border-2 border-dashed border-[#DCDDD4] hover:border-[#254A40] rounded-lg p-4 flex flex-col items-center justify-center cursor-pointer bg-[#F5F3ED]/50 transition-colors">
-                        <Upload className="w-5 h-5 text-[#68716A] mb-1" />
-                        <span className="text-xs font-medium text-[#254A40]">
-                          Choose Photos (1–5 required)
-                        </span>
-                        <span className="text-[10px] text-[#68716A] mt-0.5">
-                          JPEG, PNG, or WEBP up to 5 MB each
-                        </span>
-                        <input
-                          ref={fileInputRef}
-                          type="file"
-                          multiple
-                          accept="image/jpeg,image/png,image/webp"
-                          onChange={handlePhotoSelect}
-                          className="hidden"
-                        />
-                      </label>
+                      <div className="space-y-2">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            className="min-h-[44px] w-full justify-center"
+                            onClick={() => fileInputRef.current?.click()}
+                          >
+                            <Upload className="w-4 h-4 mr-1.5" />
+                            {t('camera.uploadFromGallery')}
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="primary"
+                            className="min-h-[44px] w-full justify-center"
+                            onClick={() => setShowWorkerCamera(true)}
+                          >
+                            <Camera className="w-4 h-4 mr-1.5" />
+                            {t('camera.captureUsingCamera')}
+                          </Button>
+                        </div>
+                        <div className="flex items-center justify-between text-[11px] text-[var(--ink-2)]">
+                          <span>{t('staffWorkspace.choosePhotosHint')}</span>
+                          <input
+                            ref={fileInputRef}
+                            type="file"
+                            multiple
+                            accept="image/jpeg,image/png,image/webp"
+                            onChange={handlePhotoSelect}
+                            className="hidden"
+                          />
+                        </div>
+                      </div>
                     )}
                   </div>
 
-                  {/* Resolution GPS Capture (Optional) */}
+                  {/* Resolution GPS + Reverse-Geocoded Address Capture */}
                   <div className="p-3 bg-[#ECEAE2]/40 border border-[#DCDDD4] rounded-lg space-y-2">
-                    <div className="flex items-center justify-between">
+                    <div className="flex items-center justify-between gap-2">
                       <span className="text-xs font-semibold text-[#252C29] flex items-center gap-1.5">
                         <MapPin className="w-3.5 h-3.5 text-[#254A40]" />
-                        Resolution GPS Location
+                        {t('staffWorkspace.gpsSectionTitle')}
                       </span>
-                      {resolutionGps ? (
-                        <button
-                          type="button"
-                          onClick={() => setResolutionGps(null)}
-                          className="text-[11px] text-[#B4483E] hover:underline cursor-pointer"
-                        >
-                          Clear GPS
-                        </button>
-                      ) : (
+                      <div className="flex items-center gap-2">
                         <Button
                           type="button"
                           size="xs"
@@ -1209,30 +1589,68 @@ export default function StaffWorkspace({ onNavigate }) {
                         >
                           {detectingGps ? (
                             <>
-                              <RefreshCw className="w-3 h-3 mr-1 animate-spin" /> Detecting...
+                              <RefreshCw className="w-3 h-3 mr-1 animate-spin" /> {t('staffWorkspace.capturingGps')}
                             </>
                           ) : (
                             <>
-                              <MapPin className="w-3 h-3 mr-1" /> Capture GPS
+                              <RefreshCw className="w-3 h-3 mr-1" /> {resolutionGps ? t('staffWorkspace.retryGpsBtn') : t('staffWorkspace.captureGpsBtn')}
                             </>
                           )}
                         </Button>
-                      )}
+                        {resolutionGps && (
+                          <button
+                            type="button"
+                            onClick={() => setResolutionGps(null)}
+                            className="text-[11px] text-[#B4483E] hover:underline cursor-pointer"
+                          >
+                            Clear
+                          </button>
+                        )}
+                      </div>
                     </div>
 
                     {resolutionGps ? (
-                      <div className="text-xs text-[#254A40] font-mono bg-white p-2 rounded border border-[#DCDDD4]">
-                        Lat: {resolutionGps.latitude}, Lon: {resolutionGps.longitude}
-                        {resolutionGps.accuracy && ` (±${resolutionGps.accuracy}m)`}
+                      <div className="bg-white p-2.5 rounded border border-[#DCDDD4] space-y-1.5 text-xs">
+                        <div>
+                          <span className="text-[10px] uppercase font-semibold text-[#68716A] block">
+                            Detected Completion Address (Read-Only GPS Provenance)
+                          </span>
+                          <span className="font-medium text-[#252C29] block mt-0.5">
+                            {resolutionGps.resolvingAddress
+                              ? 'Resolving street address from coordinates...'
+                              : resolutionGps.address || 'Street address could not be resolved (GPS coordinates preserved)'}
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-[#254A40] pt-1 border-t border-[#ECEAE2]">
+                          <span>
+                            {resolutionGps.latitude}, {resolutionGps.longitude}
+                          </span>
+                          <span>
+                            {resolutionGps.accuracy !== null && resolutionGps.accuracy !== undefined
+                              ? `GPS accuracy ±${resolutionGps.accuracy} meters`
+                              : 'Accuracy unavailable'}
+                          </span>
+                        </div>
+                        {resolutionGps.accuracy !== null &&
+                          resolutionGps.accuracy > (geoConfig?.poor_accuracy_threshold_meters || 50) && (
+                            <div className="p-2 bg-amber-50 border border-amber-200 rounded text-[11px] text-amber-900 flex items-center gap-1.5">
+                              <AlertTriangle className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                              <span>
+                                Poor GPS accuracy (±{resolutionGps.accuracy}m &gt; ±{geoConfig?.poor_accuracy_threshold_meters || 50}m). Consider moving outdoors and clicking Retry Location Capture.
+                              </span>
+                            </div>
+                          )}
                       </div>
                     ) : (
                       <p className="text-[11px] text-[#68716A]">
-                        Optional: Capturing your current location verifies on-site proximity to the reported incident address.
+                        {detectingGps
+                          ? 'Automatically capturing device GPS coordinates and street address...'
+                          : 'GPS coordinates unavailable. Manual addresses cannot be treated as GPS-verified.'}
                       </p>
                     )}
 
                     {gpsError && (
-                      <p className="text-[11px] text-[#B4483E]">{gpsError}</p>
+                      <p className="text-[11px] text-[#B4483E] font-medium">{gpsError}</p>
                     )}
                   </div>
 
@@ -1279,38 +1697,71 @@ export default function StaffWorkspace({ onNavigate }) {
                 </>
               )}
 
-              <div className="flex justify-end gap-2 pt-2 border-t border-[#DCDDD4]">
+              {modalType === 'resolve' && (evidencePhotos.length < 2 || resolutionNotes.trim().length < 5) && (
+                <p className="text-[11px] text-[var(--brick)] font-medium">
+                  {t('citizenUpgrade.submitDisabledHint')}
+                </p>
+              )}
+              </div>
+
+              <div className="shrink-0 px-5 py-3 bg-[var(--sheet)] border-t border-[var(--rule)] flex justify-end gap-2">
                 <Button
                   type="button"
                   variant="outline"
                   size="sm"
+                  className="min-h-[44px]"
                   onClick={() => setModalType(null)}
                   disabled={submittingAction}
                 >
-                  Cancel
+                  {t('common.cancel')}
                 </Button>
-                <Button
-                  type="submit"
-                  variant="primary"
-                  size="sm"
-                  disabled={submittingAction}
-                >
-                  {submittingAction ? (
-                    <>
-                      <RefreshCw className="w-3.5 h-3.5 mr-1 animate-spin" />
-                      Submitting...
-                    </>
-                  ) : modalType === 'resolve' ? (
-                    'Submit Completion Evidence'
-                  ) : (
-                    'Save Action'
-                  )}
-                </Button>
-              </div>
-            </form>
-          </div>
-        </div>
+                  <Button
+                    type="submit"
+                    variant="primary"
+                    size="sm"
+                    icon={modalType === 'resolve' ? CheckCircle2 : undefined}
+                    loading={submittingAction}
+                    className="min-h-[44px]"
+                    disabled={submittingAction || (modalType === 'resolve' && (evidencePhotos.length < 2 || resolutionNotes.trim().length < 5))}
+                  >
+                    {submittingAction
+                      ? t('staffWorkspace.submittingBtn')
+                      : modalType === 'resolve'
+                      ? t('staffWorkspace.submitCompletionBtn')
+                      : t('staffWorkspace.saveActionBtn')}
+                  </Button>
+                </div>
+              </form>
+            </div>
+          </div>,
+        document.body
       )}
+
+      <CameraCaptureModal
+        isOpen={showWorkerCamera}
+        onClose={() => setShowWorkerCamera(false)}
+        stageLabel="AFTER WORK EVIDENCE"
+        existingGps={resolutionGps}
+        onConfirmPhoto={(capturedPhoto) => {
+          setPhotoError(null);
+          if (evidencePhotos.length >= 5) {
+            setPhotoError('Maximum 5 resolution photos are permitted.');
+            return;
+          }
+          setEvidencePhotos((prev) => [...prev, capturedPhoto]);
+          if (!resolutionGps && capturedPhoto?.metadata?.latitude != null && capturedPhoto?.metadata?.longitude != null) {
+            setResolutionGps({
+              latitude: capturedPhoto.metadata.latitude,
+              longitude: capturedPhoto.metadata.longitude,
+              accuracy: capturedPhoto.metadata.gps_accuracy ?? null,
+              captured_at: capturedPhoto.metadata.device_capture_timestamp,
+              location_source: 'DEVICE_GPS',
+              address: null,
+              resolvingAddress: false,
+            });
+          }
+        }}
+      />
     </div>
   );
 }

@@ -164,7 +164,7 @@ def test_image_dimensions_and_decompression_bomb():
     res = client.post(
         f"/api/operations/complaints/{ref}/evidence",
         headers={"Authorization": f"Bearer {dsny_tok}"},
-        files=[("photos", ("wide.png", oversized_dim_bytes, "image/png"))],
+        files=[("photos", ("wide.png", oversized_dim_bytes, "image/png")), ("photos", ("valid.png", make_png(), "image/png"))],
         data={"notes": "Testing image dimension bounds."}
     )
     assert res.status_code == 400, f"Expected 400 for dimension > 8000, got {res.status_code}"
@@ -176,7 +176,7 @@ def test_image_dimensions_and_decompression_bomb():
     res = client.post(
         f"/api/operations/complaints/{ref}/evidence",
         headers={"Authorization": f"Bearer {dsny_tok}"},
-        files=[("photos", ("corrupt.png", corrupt_bytes, "image/png"))],
+        files=[("photos", ("corrupt.png", corrupt_bytes, "image/png")), ("photos", ("valid.png", make_png(), "image/png"))],
         data={"notes": "Testing corrupted image headers."}
     )
     assert res.status_code == 400
@@ -197,7 +197,7 @@ def test_path_traversal_and_file_streaming():
     up_res = client.post(
         f"/api/operations/complaints/{ref}/evidence",
         headers={"Authorization": f"Bearer {dsny_tok}"},
-        files=[("photos", ("valid_photo.png", png_bytes, "image/png"))],
+        files=[("photos", ("valid_photo1.png", png_bytes, "image/png")), ("photos", ("valid_photo2.png", make_png(color="green"), "image/png"))],
         data={"notes": "Valid completion evidence uploaded."}
     )
     assert up_res.status_code == 200

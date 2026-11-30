@@ -1,0 +1,155 @@
+/* ==========================================================================
+   Municipal Survey Sheet — Central Design Tokens
+   ========================================================================== */
+
+:root {
+  /* Core Surfaces & Text (WCAG AA Verified) */
+  --paper: #F5F2EB;
+  --sheet: #FBFAF6;
+  --ink: #16202A;
+  --ink-2: #4A5560;
+  --rule: #D9D3C5;
+
+  /* Civic & Semantic Accents */
+  --survey-green: #0F5C4D;
+  --survey-green-ink: #0A4237;
+  --brick: #B5452B;
+  --ochre: #B97A0B;
+  --slate-blue: #1F5F7A;
+  --leaf: #2E7D4F;
+  --night: #101820;
+  --surface-inset: #EFECE3;
+
+  /* Muted Print-Like Podium Medals (WCAG AA Checked) */
+  --medal-gold: #8A5A00;
+  --medal-gold-bg: #FBF4E2;
+  --medal-silver: #4A5560;
+  --medal-silver-bg: #EFF1F3;
+  --medal-bronze: #7E4627;
+  --medal-bronze-bg: #F9EFE9;
+
+  /* Typography Stacks */
+  --font-editorial: 'Fraunces', 'Noto Serif Devanagari', Georgia, serif;
+  --font-ui: 'Public Sans', 'Noto Sans Devanagari', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  /* Spacing & Shape */
+  --radius-sm: 2px;
+  --radius-md: 4px;
+  --radius-modal: 6px;
+
+  font-family: var(--font-ui);
+  color: var(--ink);
+  background-color: var(--paper);
+}
+
+/* Hindi / Devanagari Typography Rules */
+html[lang="hi"],
+html[lang="hi"] body {
+  line-height: 1.68;
+}
+
+html[lang="hi"] h1,
+html[lang="hi"] h2,
+html[lang="hi"] h3,
+html[lang="hi"] .font-serif {
+  font-family: 'Noto Serif Devanagari', 'Fraunces', Georgia, serif;
+  letter-spacing: 0 !important;
+  font-style: normal !important;
+}
+
+html[lang="hi"] body,
+html[lang="hi"] button,
+html[lang="hi"] input,
+html[lang="hi"] select,
+html[lang="hi"] textarea,
+html[lang="hi"] span,
+html[lang="hi"] p,
+html[lang="hi"] th,
+html[lang="hi"] td {
+  letter-spacing: 0 !important;
+  text-transform: none !important;
+  font-style: normal;
+}
+
+/* Subtle Survey Grid & Topographic Background Texture */
+.survey-grid-bg {
+  background-image:
+    linear-gradient(to right, rgba(22, 32, 42, 0.04) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(22, 32, 42, 0.04) 1px, transparent 1px);
+  background-size: 28px 28px;
+}
+
+.survey-sheet {
+  background-color: var(--sheet);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-md);
+}
+
+.survey-rule-b {
+  border-bottom: 1px solid var(--rule);
+}
+
+.survey-rule-t {
+  border-top: 1px solid var(--rule);
+}
+
+.survey-stamp {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+@keyframes surveyFadeRise {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.survey-enter {
+  animation: surveyFadeRise 180ms ease-out both;
+}
+
+@keyframes surveyPodiumRise {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.survey-podium-rise {
+  animation: surveyPodiumRise 220ms ease-out both;
+}
+
+@keyframes surveyContourDraw {
+  from {
+    stroke-dashoffset: 600;
+    opacity: 0.25;
+  }
+  to {
+    stroke-dashoffset: 0;
+    opacity: 1;
+  }
+}
+
+.survey-contour-draw path {
+  stroke-dasharray: 600;
+  animation: surveyContourDraw 1050ms ease-out both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .survey-enter,
+  .survey-podium-rise,
+  .survey-contour-draw path {
+    animation: none !important;
+    stroke-dashoffset: 0 !important;
+  }
+}

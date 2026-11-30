@@ -101,11 +101,14 @@ def test_audit_area_1_file_access():
     ref = "NYC-SEC-001"
     png_bytes = make_png()
 
-    # Upload valid evidence as DSNY officer #2
+    # Upload valid evidence as DSNY officer #2 (minimum 2 photos required)
     up_res = client.post(
         f"/api/operations/complaints/{ref}/evidence",
         headers={"Authorization": f"Bearer {dsny_tok}"},
-        files=[("photos", ("clean.png", png_bytes, "image/png"))],
+        files=[
+            ("photos", ("clean_1.png", png_bytes, "image/png")),
+            ("photos", ("clean_2.png", png_bytes, "image/png")),
+        ],
         data={"notes": "Cleared curb side completely."}
     )
     assert up_res.status_code == 200, f"Upload setup failed: {up_res.text}"
@@ -176,12 +179,17 @@ def test_audit_area_2_image_security():
 
     ref = "NYC-SEC-002"
 
+    valid_png = make_png()
+
     # 1. Non-image disguised as image (HTML / SVG injection attempt)
     disguised_html = b"<script>alert('XSS')</script>"
     res = client.post(
         f"/api/operations/complaints/{ref}/evidence",
         headers={"Authorization": f"Bearer {dsny_tok}"},
-        files=[("photos", ("malicious.jpg", disguised_html, "image/jpeg"))],
+        files=[
+            ("photos", ("valid.png", valid_png, "image/png")),
+            ("photos", ("malicious.jpg", disguised_html, "image/jpeg")),
+        ],
         data={"notes": "Cleared curb side."}
     )
     assert res.status_code == 400, f"Expected 400 for disguised HTML, got {res.status_code}"
@@ -192,7 +200,10 @@ def test_audit_area_2_image_security():
     res = client.post(
         f"/api/operations/complaints/{ref}/evidence",
         headers={"Authorization": f"Bearer {dsny_tok}"},
-        files=[("photos", ("payload.png", disguised_exe, "image/png"))],
+        files=[
+            ("photos", ("valid.png", valid_png, "image/png")),
+            ("photos", ("payload.png", disguised_exe, "image/png")),
+        ],
         data={"notes": "Cleared curb side."}
     )
     assert res.status_code == 400, f"Expected 400 for binary exe, got {res.status_code}"
@@ -203,7 +214,10 @@ def test_audit_area_2_image_security():
     res = client.post(
         f"/api/operations/complaints/{ref}/evidence",
         headers={"Authorization": f"Bearer {dsny_tok}"},
-        files=[("photos", ("big.jpg", oversized, "image/jpeg"))],
+        files=[
+            ("photos", ("valid.png", valid_png, "image/png")),
+            ("photos", ("big.jpg", oversized, "image/jpeg")),
+        ],
         data={"notes": "Cleared curb side."}
     )
     assert res.status_code == 400
@@ -235,7 +249,10 @@ def test_audit_area_3_multipart_parser():
     res = client.post(
         f"/api/operations/complaints/{ref}/evidence",
         headers={"Authorization": f"Bearer {dsny_tok}"},
-        files=[("photos", ("binary_check.png", png_data, "image/png"))],
+        files=[
+            ("photos", ("binary_check_1.png", png_data, "image/png")),
+            ("photos", ("binary_check_2.png", png_data, "image/png")),
+        ],
         data={"notes": "Binary fidelity check completed."}
     )
     assert res.status_code == 200
@@ -301,7 +318,10 @@ def test_audit_area_4_consistency_and_rollback():
         res = client.post(
             f"/api/operations/complaints/{ref}/evidence",
             headers={"Authorization": f"Bearer {dsny_tok}"},
-            files=[("photos", ("rollback_test.png", png_data, "image/png"))],
+            files=[
+                ("photos", ("rollback_test_1.png", png_data, "image/png")),
+                ("photos", ("rollback_test_2.png", png_data, "image/png")),
+            ],
             data={"notes": "This upload should roll back completely."}
         )
         assert res.status_code == 500, f"Expected 500 from forced failure, got {res.status_code}"
@@ -404,7 +424,10 @@ def test_audit_area_5_workflow_enforcement():
     res = client.post(
         f"/api/operations/complaints/{ref}/evidence",
         headers={"Authorization": f"Bearer {dsny_officer2_tok}"},
-        files=[("photos", ("p.png", png_data, "image/png"))],
+        files=[
+            ("photos", ("p1.png", png_data, "image/png")),
+            ("photos", ("p2.png", png_data, "image/png")),
+        ],
         data={"notes": "Work completed by assigned officer."}
     )
     assert res.status_code == 200
@@ -415,7 +438,10 @@ def test_audit_area_5_workflow_enforcement():
     res = client.post(
         f"/api/operations/complaints/{ref}/evidence",
         headers={"Authorization": f"Bearer {dsny_officer2_tok}"},
-        files=[("photos", ("p.png", png_data, "image/png"))],
+        files=[
+            ("photos", ("p1.png", png_data, "image/png")),
+            ("photos", ("p2.png", png_data, "image/png")),
+        ],
         data={"notes": "Repeat resolution submission."}
     )
     assert res.status_code == 400
@@ -455,7 +481,10 @@ def test_audit_area_5_workflow_enforcement():
     res = client.post(
         f"/api/operations/complaints/{ref}/evidence",
         headers={"Authorization": f"Bearer {dsny_officer2_tok}"},
-        files=[("photos", ("re_done.png", png_data, "image/png"))],
+        files=[
+            ("photos", ("re_done_1.png", png_data, "image/png")),
+            ("photos", ("re_done_2.png", png_data, "image/png")),
+        ],
         data={"notes": "Re-swept and washed curb."}
     )
     assert res.status_code == 200

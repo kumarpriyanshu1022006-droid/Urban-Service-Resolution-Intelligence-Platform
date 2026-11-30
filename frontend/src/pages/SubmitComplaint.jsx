@@ -1,57 +1,25 @@
-import React, { useState, useEffect, useRef } from 'react';
-import { Send, CheckCircle2, Clock, ArrowRight, ShieldCheck, MapPin, Crosshair, Loader2, X, AlertTriangle } from 'lucide-react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { Send, CheckCircle2, Clock, ArrowRight, ShieldCheck, MapPin, Crosshair, Loader2, X, AlertTriangle, Camera, Upload, RefreshCw } from 'lucide-react';
 import Card from '../components/ui/Card';
 import Button from '../components/ui/Button';
 import Notice from '../components/ui/Notice';
-import { submitOperationalComplaint, predictResolutionTime, fetchAddressSuggestions, reverseGeocodeCoordinates, checkComplaintDuplicates } from '../services/api';
+import { submitOperationalComplaintWithEvidence, uploadCitizenEvidence, predictResolutionTime, fetchAddressSuggestions, reverseGeocodeCoordinates, checkComplaintDuplicates, fetchAvailableCategories } from '../services/api';
 import { useAuth } from '../context/AuthContext';
-
-const COMPLAINT_CATEGORIES = [
-  {
-    category: 'Dirty Conditions',
-    agency: 'DSNY',
-    agencyName: 'Department of Sanitation',
-    details: ['Trash / Illegal Dumping', 'Dumpster Overflow', 'Litter Basket Full', 'Dead Animal']
-  },
-  {
-    category: 'Illegal Parking',
-    agency: 'NYPD',
-    agencyName: 'New York City Police Department',
-    details: ['Blocked Hydrant', 'Blocked Crosswalk', 'Double Parked', 'Commercial Overnight Parking']
-  },
-  {
-    category: 'Street Condition',
-    agency: 'DOT',
-    agencyName: 'Department of Transportation',
-    details: ['Pothole Emergency', 'Cave-in', 'Rough Street', 'Missing Manhole Cover']
-  },
-  {
-    category: 'Noise - Residential',
-    agency: 'NYPD',
-    agencyName: 'New York City Police Department',
-    details: ['Loud Music/Party', 'Banging/Pounding', 'Barking Dog']
-  },
-  {
-    category: 'Water Maintenance',
-    agency: 'DEP',
-    agencyName: 'Department of Environmental Protection',
-    details: ['Leak (Hydrant)', 'No Water', 'Low Water Pressure', 'Water Main Break']
-  },
-  {
-    category: 'Sidewalk Condition',
-    agency: 'DOT',
-    agencyName: 'Department of Transportation',
-    details: ['Broken Sidewalk', 'Raised Sidewalk Slab', 'Missing Curb']
-  }
-];
+import { useLanguage } from '../i18n';
+import VoiceInput from '../components/ui/VoiceInput';
+import CameraCaptureModal from '../components/ui/CameraCaptureModal';
 
 const BOROUGHS = ['MANHATTAN', 'BROOKLYN', 'QUEENS', 'BRONX', 'STATEN ISLAND'];
 
 export default function SubmitComplaint({ onNavigate }) {
   const { user } = useAuth();
+  const { t, tCategory } = useLanguage();
+  const [categories, setCategories] = useState([]);
+  const [categoriesLoading, setCategoriesLoading] = useState(true);
+  const [categoriesError, setCategoriesError] = useState(null);
   const [formData, setFormData] = useState({
-    problem: 'Dirty Conditions',
-    problem_detail: 'Trash / Illegal Dumping',
+    problem: '',
+    problem_detail: '',
     borough: 'MANHATTAN',
     incident_address: '',
     incident_zip: '',
@@ -60,14 +28,135 @@ export default function SubmitComplaint({ onNavigate }) {
     latitude: null,
     longitude: null,
     location_source: 'MANUAL',
-    gps_accuracy: null
+    gps_accuracy: null,
+    location_captured_at: null,
+    formatted_address: null
   });
 
   const [aiPreview, setAiPreview] = useState(null);
   const [estimating, setEstimating] = useState(false);
+  const [estimateError, setEstimateError] = useState(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState(null);
   const [successResult, setSuccessResult] = useState(null);
+
+  // Citizen BEFORE Photo Evidence States
+  const [beforePhotos, setBeforePhotos] = useState([]);
+  const [photoError, setPhotoError] = useState(null);
+  const [dragActive, setDragActive] = useState(false);
+  const [photoUploading, setPhotoUploading] = useState(false);
+  const [photoUploadProgress, setPhotoUploadProgress] = useState(0);
+  const [photoUploadResult, setPhotoUploadResult] = useState(null);
+  const [showCameraModal, setShowCameraModal] = useState(false);
+  const photoInputRef = useRef(null);
+
+  const MIN_BEFORE_PHOTOS = 2;
+  const MAX_BEFORE_PHOTOS = 5;
+  const MAX_PHOTO_BYTES = 5 * 1024 * 1024;
+  const ALLOWED_PHOTO_TYPES = ['image/jpeg', 'image/jpg', 'image/png', 'image/webp'];
+
+  const getPhotoCounterStatus = (count) => {
+    if (count === 0) return { label: `0/${MIN_BEFORE_PHOTOS}`, text: t('submitComplaint.counterZero'), tone: 'text-[#B4483E]' };
+    if (count === 1) return { label: `1/${MIN_BEFORE_PHOTOS}`, text: t('submitComplaint.counterOne'), tone: 'text-[#8F6A2A]' };
+    if (count === 2) return { label: `2/${MAX_BEFORE_PHOTOS}`, text: t('submitComplaint.counterTwo'), tone: 'text-[#367454]' };
+    return { label: `${count}/${MAX_BEFORE_PHOTOS}`, text: t('submitComplaint.counterMore'), tone: 'text-[#367454]' };
+  };
+
+  const processSelectedFiles = (fileList) => {
+    const incoming = Array.from(fileList || []);
+    if (!incoming.length) return;
+    setPhotoError(null);
+
+    const remaining = MAX_BEFORE_PHOTOS - beforePhotos.length;
+    if (remaining <= 0) {
+      setPhotoError(`Maximum ${MAX_BEFORE_PHOTOS} problem photos allowed per complaint.`);
+      return;
+    }
+
+    const accepted = [];
+    const errors = [];
+    for (const file of incoming) {
+      if (accepted.length >= remaining) {
+        errors.push(`Limit of ${MAX_BEFORE_PHOTOS} photos reached.`);
+        break;
+      }
+      const lowerName = (file.name || '').toLowerCase();
+      const validExt = /\.(jpe?g|png|webp)$/i.test(lowerName);
+      if (!ALLOWED_PHOTO_TYPES.includes(file.type) && !validExt) {
+        errors.push(`"${file.name}" is unsupported. Use JPG, PNG, or WEBP.`);
+        continue;
+      }
+      if (file.size === 0) {
+        errors.push(`"${file.name}" is empty (0 bytes).`);
+        continue;
+      }
+      if (file.size > MAX_PHOTO_BYTES) {
+        errors.push(`"${file.name}" exceeds 5 MB (${(file.size / (1024 * 1024)).toFixed(1)} MB).`);
+        continue;
+      }
+      accepted.push({
+        file,
+        name: file.name,
+        size: `${(file.size / 1024).toFixed(0)} KB`,
+        previewUrl: URL.createObjectURL(file),
+        metadata: { capture_source: 'GALLERY_UPLOAD', is_watermarked: false },
+      });
+    }
+
+    if (accepted.length > 0) {
+      setBeforePhotos((prev) => [...prev, ...accepted]);
+    }
+    if (errors.length > 0) {
+      setPhotoError(errors.join(' '));
+    }
+  };
+
+  const handleCameraConfirm = (capturedPhoto) => {
+    setPhotoError(null);
+    if (beforePhotos.length >= MAX_BEFORE_PHOTOS) {
+      setPhotoError(`Maximum ${MAX_BEFORE_PHOTOS} problem photos allowed per complaint.`);
+      return;
+    }
+    setBeforePhotos((prev) => [...prev, capturedPhoto]);
+  };
+
+  const handleRemoveBeforePhoto = (idx) => {
+    setBeforePhotos((prev) => {
+      const target = prev[idx];
+      if (target?.previewUrl) URL.revokeObjectURL(target.previewUrl);
+      return prev.filter((_, i) => i !== idx);
+    });
+    setPhotoError(null);
+  };
+
+  const uploadBeforePhotosForRef = async (referenceNo) => {
+    if (!beforePhotos.length) return;
+    setPhotoUploading(true);
+    setPhotoUploadProgress(0);
+    setPhotoUploadResult(null);
+
+    const fd = new FormData();
+    beforePhotos.forEach((p) => fd.append('photos', p.file));
+
+    const uploadRes = await uploadCitizenEvidence(referenceNo, fd, (pct) => {
+      setPhotoUploadProgress(pct);
+    });
+    setPhotoUploading(false);
+
+    if (uploadRes.success) {
+      setPhotoUploadProgress(100);
+      setPhotoUploadResult({
+        status: 'success',
+        count: uploadRes.data?.uploaded_photos_count ?? beforePhotos.length,
+        message: uploadRes.data?.message || 'Problem photos uploaded as BEFORE evidence.'
+      });
+    } else {
+      setPhotoUploadResult({
+        status: 'error',
+        message: uploadRes.error || 'Failed to upload problem photos.'
+      });
+    }
+  };
 
   // Phase 2: Duplicate Advisory Detection States
   const [duplicateCandidates, setDuplicateCandidates] = useState([]);
@@ -83,18 +172,52 @@ export default function SubmitComplaint({ onNavigate }) {
   const addressContainerRef = useRef(null);
   const locationRequestIdRef = useRef(0);
 
-  // Active category config
-  const activeCategory = COMPLAINT_CATEGORIES.find((c) => c.category === formData.problem) || COMPLAINT_CATEGORIES[0];
+  const loadCategories = useCallback(async () => {
+    setCategoriesLoading(true);
+    setCategoriesError(null);
+    const res = await fetchAvailableCategories();
+    if (res.success) {
+      const list = res.data || [];
+      setCategories(list);
+      const availableList = list.filter((c) => c.available);
+      setFormData((prev) => {
+        const stillValid = availableList.find((c) => c.category === prev.problem);
+        const chosen = stillValid || availableList[0] || null;
+        if (!chosen) {
+          return { ...prev, problem: '', problem_detail: '' };
+        }
+        const detailValid = chosen.details && chosen.details.includes(prev.problem_detail);
+        return {
+          ...prev,
+          problem: chosen.category,
+          problem_detail: detailValid ? prev.problem_detail : (chosen.details?.[0] || 'General')
+        };
+      });
+    } else {
+      setCategories([]);
+      setCategoriesError(res.error || t('submitComplaint.categoriesLoadError'));
+    }
+    setCategoriesLoading(false);
+  }, [t]);
+
+  useEffect(() => {
+    loadCategories();
+  }, [loadCategories]);
+
+  // Active category config (only from live backend categories)
+  const availableCategories = categories.filter((c) => c.available);
+  const activeCategory = availableCategories.find((c) => c.category === formData.problem) || null;
 
   const handleCategoryChange = (e) => {
     const selected = e.target.value;
-    const cat = COMPLAINT_CATEGORIES.find((c) => c.category === selected);
+    const cat = availableCategories.find((c) => c.category === selected);
     setFormData((prev) => ({
       ...prev,
       problem: selected,
       problem_detail: cat && cat.details.length > 0 ? cat.details[0] : 'General'
     }));
     setAiPreview(null);
+    setEstimateError(null);
   };
 
   const handleChange = (e) => {
@@ -112,11 +235,14 @@ export default function SubmitComplaint({ onNavigate }) {
         if (prev.location_source === 'DEVICE_GPS' || prev.location_source === 'GEOCODER') {
           updated.location_source = 'MANUAL';
           updated.gps_accuracy = null;
+          updated.location_captured_at = null;
+          updated.formatted_address = null;
         }
       }
       return updated;
     });
     setAiPreview(null);
+    setEstimateError(null);
   };
 
   // Debounced address autocomplete
@@ -194,15 +320,18 @@ export default function SubmitComplaint({ onNavigate }) {
         const { latitude, longitude, accuracy } = pos.coords;
         const lat = Number(latitude.toFixed(6));
         const lon = Number(longitude.toFixed(6));
-        const acc = Math.round(accuracy);
+        const acc = accuracy !== null && accuracy !== undefined ? Math.round(accuracy * 10) / 10 : null;
+        const capturedAt = new Date(pos.timestamp || Date.now()).toISOString();
 
-        // Pre-save genuine GPS coordinates & accuracy
+        // Pre-save genuine GPS coordinates, accuracy & capture timestamp
         setFormData((prev) => ({
           ...prev,
           latitude: lat,
           longitude: lon,
           gps_accuracy: acc,
-          location_source: 'DEVICE_GPS'
+          location_source: 'DEVICE_GPS',
+          location_captured_at: capturedAt,
+          formatted_address: null
         }));
 
         // Reverse-geocode coordinates into a readable street address
@@ -212,6 +341,7 @@ export default function SubmitComplaint({ onNavigate }) {
 
           if (res && res.success && res.data && res.data.incident_address) {
             const resolvedAddress = res.data.incident_address;
+            const resolvedFormatted = res.data.address || resolvedAddress;
             const resolvedBorough = res.data.borough;
             const resolvedZip = res.data.incident_zip;
             const isOutsideNYC = res.data.outside_service_area || !res.data.is_nyc;
@@ -220,15 +350,22 @@ export default function SubmitComplaint({ onNavigate }) {
             setFormData((prev) => ({
               ...prev,
               incident_address: resolvedAddress,
+              formatted_address: resolvedFormatted,
               latitude: lat,
               longitude: lon,
               gps_accuracy: acc,
               location_source: 'DEVICE_GPS',
+              location_captured_at: capturedAt,
               ...(resolvedZip ? { incident_zip: resolvedZip } : {}),
               ...(resolvedBorough ? { borough: resolvedBorough } : {})
             }));
 
-            if (isOutsideNYC) {
+            if (acc !== null && acc > 50) {
+              setGeoNotice({
+                type: 'warning',
+                message: `Location auto-filled: "${resolvedAddress}", but GPS accuracy is poor (±${acc}m). You may retry GPS capture for better precision.`
+              });
+            } else if (isOutsideNYC) {
               setGeoNotice({
                 type: 'warning',
                 message: `Current location auto-filled: "${resolvedAddress}" (GPS ±${acc}m). Notice: This location is outside the NYC municipal service area.`
@@ -298,16 +435,21 @@ export default function SubmitComplaint({ onNavigate }) {
       latitude: null,
       longitude: null,
       gps_accuracy: null,
-      location_source: 'MANUAL'
+      location_source: 'MANUAL',
+      location_captured_at: null,
+      formatted_address: null
     }));
     setGeoNotice(null);
   };
 
   // Preview AI resolution time
   const handlePreviewEstimate = async () => {
-    if (!formData.problem || !formData.borough) return;
+    if (!activeCategory || !formData.problem || !formData.borough) {
+      setEstimateError(t('submitComplaint.estimateMissingFields'));
+      return;
+    }
     setEstimating(true);
-    setError(null);
+    setEstimateError(null);
 
     const boroughCentroids = {
       'MANHATTAN': [40.7831, -73.9712],
@@ -321,10 +463,10 @@ export default function SubmitComplaint({ onNavigate }) {
     const previewLon = formData.longitude !== null && !isNaN(Number(formData.longitude)) ? Number(formData.longitude) : centroid[1];
 
     const payload = {
-      'Problem (formerly Complaint Type)': formData.problem,
+      'Problem (formerly Complaint Type)': activeCategory.category,
       'Problem Detail (formerly Descriptor)': formData.problem_detail,
-      'Agency': activeCategory.agency,
-      'Agency Name': activeCategory.agencyName,
+      'Agency': activeCategory.ml_agency,
+      'Agency Name': activeCategory.ml_agency_name,
       'Borough': formData.borough,
       'Location Type': formData.location_type,
       'Incident Zip': formData.incident_zip ? formData.incident_zip.trim() : 'UNKNOWN',
@@ -341,24 +483,55 @@ export default function SubmitComplaint({ onNavigate }) {
     const res = await predictResolutionTime(payload);
     if (res.success && res.data) {
       setAiPreview(res.data);
+      setEstimateError(null);
     } else {
-      setError(res.error || 'AI estimation preview unavailable.');
+      setAiPreview(null);
+      setEstimateError(res.error || t('submitComplaint.estimateUnavailable'));
     }
     setEstimating(false);
   };
 
-  // Execute actual submission and persistence
+  // Execute actual atomic submission (complaint + mandatory >= 2 BEFORE photos)
   const executeSubmission = async (payload) => {
     setSubmitting(true);
+    setPhotoUploading(true);
+    setPhotoUploadProgress(0);
     setError(null);
-    const res = await submitOperationalComplaint(payload);
+
+    const fd = new FormData();
+    Object.entries(payload).forEach(([k, v]) => {
+      if (v !== null && v !== undefined) {
+        fd.append(k, String(v));
+      }
+    });
+    beforePhotos.forEach((p) => {
+      fd.append('photos', p.file, p.name);
+    });
+    fd.append(
+      'photo_metadata',
+      JSON.stringify(beforePhotos.map((p) => p.metadata || { capture_source: 'GALLERY_UPLOAD', is_watermarked: false }))
+    );
+
+    const res = await submitOperationalComplaintWithEvidence(fd, (pct) => {
+      setPhotoUploadProgress(pct);
+    });
+    setPhotoUploading(false);
+
     if (res.success && res.data) {
+      setPhotoUploadProgress(100);
+      setPhotoUploadResult({
+        status: 'success',
+        count: res.data.uploaded_photos_count ?? beforePhotos.length,
+        message: res.data.message || t('submitComplaint.successSubtitle'),
+      });
       setSuccessResult(res.data);
       setShowDuplicateModal(false);
       setDuplicateCandidates([]);
       setPendingPayload(null);
+      setSubmitting(false);
+      return;
     } else {
-      setError(res.error || 'Failed to submit complaint.');
+      setError(res.error || t('common.unknownError'));
     }
     setSubmitting(false);
   };
@@ -367,24 +540,36 @@ export default function SubmitComplaint({ onNavigate }) {
   const handleSubmit = async (e) => {
     e.preventDefault();
     if (submitting) return;
+    if (!activeCategory || !activeCategory.available) {
+      setError(t('submitComplaint.categoryUnavailableError'));
+      return;
+    }
     if (!formData.incident_address.trim()) {
-      setError('Incident address is required.');
+      setError(t('submitComplaint.validationAddress'));
       return;
     }
     if (!formData.description.trim()) {
-      setError('Please provide a short description of the issue.');
+      setError(t('submitComplaint.validationDescription'));
+      return;
+    }
+    if (beforePhotos.length < MIN_BEFORE_PHOTOS) {
+      const msg = t('submitComplaint.minPhotosError');
+      setPhotoError(msg);
+      setError(msg);
       return;
     }
 
     const payload = {
       ...formData,
-      agency: activeCategory.agency,
-      agency_name: activeCategory.agencyName,
+      agency: activeCategory.department_code || activeCategory.ml_agency,
+      agency_name: activeCategory.department_name || activeCategory.ml_agency_name,
       incident_zip: (formData.incident_zip || '').trim(),
       latitude: formData.latitude !== null ? Number(formData.latitude) : null,
       longitude: formData.longitude !== null ? Number(formData.longitude) : null,
       location_source: formData.location_source || 'MANUAL',
-      gps_accuracy: formData.gps_accuracy !== null ? Number(formData.gps_accuracy) : null
+      gps_accuracy: formData.gps_accuracy !== null ? Number(formData.gps_accuracy) : null,
+      location_captured_at: formData.location_captured_at || null,
+      formatted_address: formData.formatted_address || null
     };
 
     setSubmitting(true);
@@ -417,57 +602,76 @@ export default function SubmitComplaint({ onNavigate }) {
     await executeSubmission(payload);
   };
 
-  // Success view
+  // Success / Photo-Upload Confirmation View
   if (successResult) {
+    const photosConfirmed = !photoUploading && photoUploadResult?.status === 'success';
     return (
       <div className="max-w-2xl mx-auto space-y-6 py-6">
         <div className="bg-[#ECEAE2]/40 border border-[#DCDDD4] rounded-xl p-8 text-center space-y-4">
-          <div className="w-14 h-14 bg-[#367454]/10 text-[#367454] rounded-full flex items-center justify-center mx-auto">
-            <CheckCircle2 className="w-8 h-8" />
+          <div className={`w-14 h-14 rounded-full flex items-center justify-center mx-auto ${
+            photosConfirmed
+              ? 'bg-[#367454]/10 text-[#367454]'
+              : 'bg-[#C59A52]/15 text-[#8F6A2A]'
+          }`}>
+            {photoUploading ? (
+              <Loader2 className="w-8 h-8 animate-spin" />
+            ) : photosConfirmed ? (
+              <CheckCircle2 className="w-8 h-8" />
+            ) : (
+              <AlertTriangle className="w-8 h-8" />
+            )}
           </div>
 
           <h2 className="text-2xl font-serif text-[#252C29]">
-            Complaint Successfully Registered
+            {photoUploading
+              ? t('submitComplaint.uploadingPhotosTitle')
+              : photosConfirmed
+              ? t('submitComplaint.successTitle')
+              : t('submitComplaint.photosPendingTitle')}
           </h2>
 
           <p className="text-sm text-[#68716A]">
-            Your service request has been logged in the NYC municipal operations system and assigned a permanent reference code.
+            {photoUploading
+              ? t('submitComplaint.uploadingPhotos')
+              : photosConfirmed
+              ? t('submitComplaint.successSubtitle')
+              : t('submitComplaint.photosPendingSubtitle')}
           </p>
 
           <div className="p-4 bg-white border border-[#DCDDD4] rounded-lg inline-block text-left w-full max-w-md mx-auto space-y-2">
             <div className="flex justify-between items-center text-xs text-[#68716A] border-b border-[#ECEAE2] pb-2">
-              <span>Complaint Reference:</span>
+              <span>{t('submitComplaint.refCodeLabel')}</span>
               <span className="font-mono font-bold text-base text-[#254A40]">
                 {successResult.reference_no}
               </span>
             </div>
             <div className="flex justify-between items-center text-xs text-[#68716A]">
-              <span>Responsible Agency:</span>
+              <span>{t('submitComplaint.agencyLabel')}</span>
               <span className="font-semibold text-[#252C29]">
                 {activeCategory.agency} ({activeCategory.agencyName})
               </span>
             </div>
             <div className="flex justify-between items-center text-xs text-[#68716A]">
-              <span>Triage Suggested Priority:</span>
+              <span>{t('submitComplaint.triageLabel')}</span>
               <span className="font-semibold text-[#252C29]">
-                {successResult.suggested_priority || 'Medium'} <span className="text-[10px] text-[#254A40] font-normal">(Rule-Based Triage)</span>
+                {successResult.suggested_priority || 'Medium'}
               </span>
             </div>
             <div className="flex justify-between items-center text-xs text-[#68716A]">
-              <span>AI Estimated Turnaround:</span>
+              <span>{t('submitComplaint.aiEtaLabel')}</span>
               <span className="font-semibold text-[#254A40]">
-                ~{Number(successResult.predicted_duration_hours || 0).toFixed(1)} hours ({Number(successResult.predicted_duration_days || 0).toFixed(2)} days)
+                ~{Number(successResult.predicted_duration_hours || 0).toFixed(1)} hrs ({Number(successResult.predicted_duration_days || 0).toFixed(2)} d)
               </span>
             </div>
             <div className="flex justify-between items-center text-xs text-[#68716A]">
-              <span>Model Inferred By:</span>
+              <span>{t('submitComplaint.modelLabel')}</span>
               <span className="font-mono text-[11px] text-[#68716A]">
-                {successResult.model_version} (Duration Pipeline)
+                {successResult.model_version}
               </span>
             </div>
             {successResult.latitude !== null && successResult.latitude !== undefined && (
               <div className="flex justify-between items-center text-xs text-[#68716A]">
-                <span>Attached Coordinates:</span>
+                <span>{t('submitComplaint.coordsLabel')}</span>
                 <span className="font-mono text-[11px] text-[#252C29]">
                   {Number(successResult.latitude).toFixed(4)}, {Number(successResult.longitude).toFixed(4)} ({successResult.location_source || 'VERIFIED'})
                 </span>
@@ -475,22 +679,60 @@ export default function SubmitComplaint({ onNavigate }) {
             )}
           </div>
 
-          <p className="text-xs text-[#8F6A2A] bg-[#C59A52]/10 border border-[#C59A52]/20 rounded p-2.5 max-w-md mx-auto">
-            Note: This estimated duration is generated by machine learning based on historical closure velocity. Operational staff will prioritize work based on field emergency conditions.
-          </p>
+          {beforePhotos.length > 0 && (
+            <div className="max-w-md mx-auto text-left">
+              {photoUploading && (
+                <div className="p-3 bg-white border border-[#DCDDD4] rounded-lg space-y-2 text-xs">
+                  <div className="flex items-center justify-between text-[#254A40] font-medium">
+                    <span className="flex items-center gap-1.5">
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      {t('submitComplaint.uploadingPhotos')}
+                    </span>
+                    <span className="font-mono">{photoUploadProgress}%</span>
+                  </div>
+                  <div className="w-full h-1.5 bg-[#ECEAE2] rounded-full overflow-hidden">
+                    <div
+                      className="h-full bg-[#254A40] transition-all duration-200"
+                      style={{ width: `${photoUploadProgress}%` }}
+                    />
+                  </div>
+                </div>
+              )}
+              {!photoUploading && photoUploadResult?.status === 'success' && (
+                <div className="p-3 bg-[#367454]/10 border border-[#367454]/30 rounded-lg text-xs text-[#367454] flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                  <span>{t('submitComplaint.photosAttachedSuccess', { count: photoUploadResult.count, ref: successResult.reference_no })}</span>
+                </div>
+              )}
+              {!photoUploading && photoUploadResult?.status === 'error' && (
+                <div className="p-3 bg-[#B4483E]/10 border border-[#B4483E]/30 rounded-lg text-xs text-[#B4483E] space-y-2">
+                  <div className="font-semibold">{t('submitComplaint.photosUploadFailed')}</div>
+                  <p>{photoUploadResult.message}</p>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    onClick={() => uploadBeforePhotosForRef(successResult.reference_no)}
+                  >
+                    <RefreshCw className="w-3 h-3 mr-1" /> {t('submitComplaint.retryPhotoUpload')}
+                  </Button>
+                </div>
+              )}
+            </div>
+          )}
 
           <div className="flex flex-col sm:flex-row justify-center gap-3 pt-2">
             <Button
               variant="primary"
               onClick={() => onNavigate && onNavigate('track', successResult.reference_no)}
             >
-              Track Complaint Live <ArrowRight className="w-4 h-4 ml-1 inline" />
+              {t('submitComplaint.trackLiveBtn')} <ArrowRight className="w-4 h-4 ml-1 inline" />
             </Button>
             <Button
               variant="outline"
               onClick={() => onNavigate && onNavigate('citizen_dashboard')}
             >
-              View My Complaints
+              {t('submitComplaint.viewMyComplaintsBtn')}
             </Button>
           </div>
         </div>
@@ -504,13 +746,13 @@ export default function SubmitComplaint({ onNavigate }) {
       <div className="pb-2 border-b border-[#DCDDD4]">
         <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-[#68716A]">
           <ShieldCheck className="w-4 h-4 text-[#254A40]" />
-          <span>Municipal Citizen Service Portal</span>
+          <span>{t('submitComplaint.headerTag')}</span>
         </div>
         <h1 className="text-2xl sm:text-3xl font-serif font-normal text-[#252C29] mt-0.5">
-          Submit New Service Request
+          {t('submitComplaint.pageTitle')}
         </h1>
         <p className="text-xs sm:text-sm text-[#68716A] mt-1">
-          Submit a non-emergency complaint to NYC municipal agencies. Our AI will automatically estimate the expected resolution duration and track real-time resolution progress.
+          {t('submitComplaint.pageSubtitle')}
         </p>
       </div>
 
@@ -523,57 +765,96 @@ export default function SubmitComplaint({ onNavigate }) {
       <form onSubmit={handleSubmit} className="space-y-6">
         {/* Step 1: Issue Classification */}
         <Card
-          title="1. Issue Classification & Responsible Agency"
-          subtitle="Select the primary issue category and specific descriptor"
+          title={t('submitComplaint.step1Title')}
+          subtitle={t('submitComplaint.step1Subtitle')}
         >
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <div>
-              <label className="block text-xs font-semibold text-[#252C29] mb-1">
-                Complaint Category <span className="text-[#B4483E]">*</span>
-              </label>
-              <select
-                name="problem"
-                value={formData.problem}
-                onChange={handleCategoryChange}
-                className="w-full text-sm px-3 py-2 bg-white border border-[#DCDDD4] rounded-md focus:border-[#254A40] focus:ring-1 focus:ring-[#254A40] text-[#252C29]"
-              >
-                {COMPLAINT_CATEGORIES.map((c) => (
-                  <option key={c.category} value={c.category}>
-                    {c.category} ({c.agency})
-                  </option>
-                ))}
-              </select>
+          {categoriesLoading ? (
+            <div className="py-6 flex items-center justify-center gap-2 text-xs text-[#68716A]">
+              <Loader2 className="w-4 h-4 animate-spin text-[#254A40]" />
+              <span>{t('submitComplaint.loadingCategories')}</span>
             </div>
-
-            <div>
-              <label className="block text-xs font-semibold text-[#252C29] mb-1">
-                Problem Detail <span className="text-[#B4483E]">*</span>
-              </label>
-              <select
-                name="problem_detail"
-                value={formData.problem_detail}
-                onChange={handleChange}
-                className="w-full text-sm px-3 py-2 bg-white border border-[#DCDDD4] rounded-md focus:border-[#254A40] focus:ring-1 focus:ring-[#254A40] text-[#252C29]"
-              >
-                {activeCategory.details.map((d) => (
-                  <option key={d} value={d}>
-                    {d}
-                  </option>
-                ))}
-              </select>
+          ) : categoriesError ? (
+            <div className="p-3.5 bg-[#B4483E]/10 border border-[#B4483E]/30 rounded-md flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-[#B4483E]">
+              <div className="flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{categoriesError}</span>
+              </div>
+              <Button type="button" variant="outline" size="sm" onClick={loadCategories}>
+                <RefreshCw className="w-3.5 h-3.5 mr-1" />
+                {t('submitComplaint.retryCategoriesBtn')}
+              </Button>
             </div>
-          </div>
+          ) : availableCategories.length === 0 ? (
+            <div className="p-4 bg-[#C59A52]/10 border border-[#C59A52]/30 rounded-md text-xs text-[#8F6A2A] flex items-start gap-2">
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>{t('submitComplaint.noCategoriesAvailable')}</span>
+            </div>
+          ) : (
+            <>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-semibold text-[#252C29] mb-1">
+                    {t('submitComplaint.categoryLabel')} <span className="text-[#B4483E]">*</span>
+                  </label>
+                  <select
+                    name="problem"
+                    value={formData.problem}
+                    onChange={handleCategoryChange}
+                    className="w-full text-sm px-3 py-2 bg-white border border-[#DCDDD4] rounded-md focus:border-[#254A40] focus:ring-1 focus:ring-[#254A40] text-[#252C29]"
+                    required
+                  >
+                    {categories.map((c) => (
+                      <option key={c.category} value={c.category} disabled={!c.available}>
+                        {tCategory(c.category)}{' '}
+                        {c.available
+                          ? `(${c.department_code})`
+                          : `— ${t('submitComplaint.categoryUnavailableTag')}`}
+                      </option>
+                    ))}
+                  </select>
+                </div>
 
-          <div className="mt-3 p-3 bg-[#ECEAE2]/40 rounded border border-[#DCDDD4] text-xs flex justify-between items-center text-[#68716A]">
-            <span>Responsible Department: <strong className="text-[#252C29]">{activeCategory.agencyName} ({activeCategory.agency})</strong></span>
-            <span className="text-[11px] text-[#254A40] font-medium">Auto-Routed</span>
-          </div>
+                <div>
+                  <label className="block text-xs font-semibold text-[#252C29] mb-1">
+                    {t('submitComplaint.detailLabel')} <span className="text-[#B4483E]">*</span>
+                  </label>
+                  <select
+                    name="problem_detail"
+                    value={formData.problem_detail}
+                    onChange={handleChange}
+                    disabled={!activeCategory}
+                    className="w-full text-sm px-3 py-2 bg-white border border-[#DCDDD4] rounded-md focus:border-[#254A40] focus:ring-1 focus:ring-[#254A40] text-[#252C29]"
+                  >
+                    {(activeCategory?.details || []).map((d) => (
+                      <option key={d} value={d}>
+                        {d}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              {activeCategory && (
+                <div className="mt-3 p-3 bg-[#ECEAE2]/40 rounded border border-[#DCDDD4] text-xs flex justify-between items-center text-[#68716A]">
+                  <span>
+                    {t('submitComplaint.responsibleAgency')}:{' '}
+                    <strong className="text-[#252C29]">
+                      {activeCategory.department_name} ({activeCategory.department_code})
+                    </strong>
+                  </span>
+                  <span className="text-[11px] text-[#254A40] font-medium">
+                    {t('submitComplaint.autoRoutedLabel')}
+                  </span>
+                </div>
+              )}
+            </>
+          )}
         </Card>
 
         {/* Step 2: Location */}
         <Card
-          title="2. Incident Location & Borough"
-          subtitle="Specify where the condition was observed (with address autocomplete & optional GPS)"
+          title={t('submitComplaint.step2Title')}
+          subtitle={t('submitComplaint.step2Subtitle')}
         >
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
             <div>
@@ -755,22 +1036,22 @@ export default function SubmitComplaint({ onNavigate }) {
 
         {/* Step 3: Description & AI Estimate Preview */}
         <Card
-          title="3. Issue Description & Expected Resolution Time"
-          subtitle="Describe the problem to assist field inspectors"
+          title={t('submitComplaint.step3Title')}
+          subtitle={t('submitComplaint.step3Subtitle')}
         >
           <div className="space-y-4">
             <div>
               <label className="block text-xs font-semibold text-[#252C29] mb-1">
-                Detailed Description <span className="text-[#B4483E]">*</span>
+                {t('submitComplaint.descriptionLabel')} <span className="text-[#B4483E]">*</span>
               </label>
-              <textarea
+              <VoiceInput
                 name="description"
                 value={formData.description}
                 onChange={handleChange}
                 rows={3}
-                placeholder="Provide specific details (e.g. size of hazard, recurring times, obstruction level)..."
-                className="w-full text-sm px-3 py-2 bg-white border border-[#DCDDD4] rounded-md focus:border-[#254A40] focus:ring-1 focus:ring-[#254A40] text-[#252C29]"
+                placeholder={t('submitComplaint.descriptionPlaceholder')}
                 required
+                ariaLabel={t('submitComplaint.descriptionLabel')}
               />
             </div>
 
@@ -780,10 +1061,10 @@ export default function SubmitComplaint({ onNavigate }) {
                 <div>
                   <div className="flex items-center gap-1.5 text-xs font-semibold text-[#254A40]">
                     <Clock className="w-4 h-4 text-[#C59A52]" />
-                    <span>AI Resolution-Time Estimation</span>
+                    <span>{t('submitComplaint.aiTitle')}</span>
                   </div>
                   <p className="text-xs text-[#68716A] mt-0.5">
-                    Evaluate expected turnaround duration using our LightGBM model before submitting.
+                    {t('submitComplaint.aiSubtitle')}
                   </p>
                 </div>
                 <Button
@@ -793,45 +1074,218 @@ export default function SubmitComplaint({ onNavigate }) {
                   onClick={handlePreviewEstimate}
                   disabled={estimating}
                 >
-                  {estimating ? 'Calculating...' : 'Preview Estimate'}
+                  {estimating && <Loader2 className="w-3.5 h-3.5 animate-spin mr-1.5 inline" />}
+                  {estimating ? t('submitComplaint.calculatingEstimate') : t('submitComplaint.previewEstimateBtn')}
                 </Button>
               </div>
 
+              {estimateError && (
+                <div className="mt-3 pt-3 border-t border-[#DCDDD4] flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-[#B4483E]">
+                  <div className="flex items-start gap-1.5">
+                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                    <span>{estimateError}</span>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={handlePreviewEstimate}
+                    disabled={estimating}
+                    className="self-start sm:self-auto shrink-0"
+                  >
+                    <RefreshCw className="w-3 h-3 mr-1 inline" />
+                    {t('submitComplaint.retryEstimateBtn')}
+                  </Button>
+                </div>
+              )}
+
               {aiPreview && (
-                <div className="mt-3 pt-3 border-t border-[#DCDDD4] flex items-center justify-between text-xs">
-                  <div>
-                    <span className="text-[#68716A]">Estimated Closure Duration: </span>
-                    <strong className="text-[#254A40] text-sm font-serif">
-                      {aiPreview.display_duration}
-                    </strong>
-                    <span className="text-[#68716A] ml-1">
-                      (~{aiPreview.predicted_resolution_days} days)
+                <div className="mt-3 pt-3 border-t border-[#DCDDD4] space-y-1.5 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <span className="text-[#68716A]">{t('submitComplaint.estimatedClosure')} </span>
+                      <strong className="text-[#254A40] text-sm font-serif">
+                        {aiPreview.display_duration}
+                      </strong>
+                      <span className="text-[#68716A] ml-1">
+                        (~{aiPreview.predicted_resolution_days} {t('submitComplaint.daysUnit')})
+                      </span>
+                    </div>
+                    <span className="text-[11px] bg-[#367454]/10 text-[#367454] px-2 py-0.5 rounded font-mono">
+                      {t('nav.model')}: {aiPreview.model}
                     </span>
                   </div>
-                  <span className="text-[11px] bg-[#367454]/10 text-[#367454] px-2 py-0.5 rounded font-mono">
-                    Model: {aiPreview.model}
-                  </span>
+                  <p className="text-[11px] text-[#68716A]">
+                    {t('submitComplaint.estimateNote')}
+                  </p>
                 </div>
               )}
             </div>
           </div>
         </Card>
 
-        {/* Submit Button */}
-        <div className="flex items-center justify-between pt-2">
-          <span className="text-xs text-[#68716A]">
-            Submitting as: <strong>{user?.full_name || 'Citizen User'}</strong> ({user?.email})
+        {/* Step 4: Upload Problem Photos (Mandatory Minimum 2 Citizen BEFORE Evidence) */}
+        <Card
+          title={t('submitComplaint.step4Title')}
+          subtitle={t('submitComplaint.step4Subtitle')}
+        >
+          <div className="space-y-3">
+            <div className="p-2.5 rounded-md bg-[#C59A52]/10 border border-[#C59A52]/30 text-xs text-[#252C29]">
+              {t('submitComplaint.mandatoryPhotosNotice')} <span className="text-[#B4483E] font-bold">*</span>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="font-semibold text-[#252C29] flex items-center gap-1.5">
+                <Camera className="w-4 h-4 text-[#254A40]" />
+                {t('submitComplaint.addPhotosTitle')}
+              </span>
+              {(() => {
+                const statusInfo = getPhotoCounterStatus(beforePhotos.length);
+                return (
+                  <span className={`font-mono font-semibold ${statusInfo.tone}`}>
+                    {statusInfo.label} — {statusInfo.text}
+                  </span>
+                );
+              })()}
+            </div>
+
+            {photoError && (
+              <div className="p-2.5 bg-[#B4483E]/10 border border-[#B4483E]/30 rounded text-xs text-[#B4483E] flex items-center justify-between gap-2">
+                <span>{photoError}</span>
+                <button
+                  type="button"
+                  onClick={() => setPhotoError(null)}
+                  className="hover:opacity-75 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+
+            {beforePhotos.length > 0 && (
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-2.5">
+                {beforePhotos.map((item, idx) => (
+                  <div key={idx} className="relative group border border-[#DCDDD4] rounded-lg overflow-hidden bg-black/5">
+                    <img
+                      src={item.previewUrl}
+                      alt={item.name}
+                      className="w-full h-24 object-cover"
+                    />
+                    <div className="p-1.5 bg-white text-[10px] border-t border-[#DCDDD4] space-y-0.5">
+                      <span className="truncate block font-medium text-[#252C29]" title={item.name}>{item.name}</span>
+                      <span className="text-[#68716A] block">{item.size}</span>
+                      <span className={`inline-block px-1 py-0.2 rounded text-[9px] font-semibold ${
+                        item.metadata?.capture_source === 'DEVICE_CAMERA'
+                          ? 'bg-[#367454]/10 text-[#367454]'
+                          : 'bg-[#ECEAE2] text-[#68716A]'
+                      }`}>
+                        {item.metadata?.capture_source === 'DEVICE_CAMERA' ? t('camera.deviceCameraBadge') : t('camera.galleryBadge')}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleRemoveBeforePhoto(idx)}
+                      className="absolute top-1 right-1 bg-black/65 hover:bg-[#B4483E] text-white p-1 rounded-full cursor-pointer transition-colors"
+                      title="Remove photo"
+                      aria-label={`Remove ${item.name}`}
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {beforePhotos.length < MAX_BEFORE_PHOTOS && (
+              <div className="space-y-2.5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <Button
+                    type="button"
+                    size="md"
+                    variant="outline"
+                    onClick={() => photoInputRef.current?.click()}
+                    className="w-full"
+                  >
+                    <Upload className="w-4 h-4 mr-1.5" />
+                    {t('camera.uploadFromGallery')}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="md"
+                    variant="primary"
+                    onClick={() => setShowCameraModal(true)}
+                    className="w-full"
+                  >
+                    <Camera className="w-4 h-4 mr-1.5" />
+                    {t('camera.captureUsingCamera')}
+                  </Button>
+                </div>
+                <div
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    setDragActive(true);
+                  }}
+                  onDragLeave={() => setDragActive(false)}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    setDragActive(false);
+                    processSelectedFiles(e.dataTransfer.files);
+                  }}
+                  onClick={() => photoInputRef.current?.click()}
+                  className={`border-2 border-dashed rounded-lg p-5 flex flex-col items-center justify-center cursor-pointer transition-colors ${
+                    dragActive
+                    ? 'border-[#254A40] bg-[#254A40]/5'
+                    : 'border-[#DCDDD4] hover:border-[#254A40] bg-[#F5F3ED]/60'
+                }`}
+              >
+                <Upload className="w-5 h-5 text-[#254A40] mb-1.5" />
+                <span className="text-xs font-medium text-[#254A40]">
+                  {t('submitComplaint.dropzoneTitle')}
+                </span>
+                <span className="text-[11px] text-[#68716A] mt-0.5">
+                  {t('submitComplaint.dropzoneHint', { max: MAX_BEFORE_PHOTOS })}
+                </span>
+                  <input
+                    ref={photoInputRef}
+                    type="file"
+                    multiple
+                    accept="image/jpeg,image/png,image/webp"
+                    onChange={(e) => {
+                      processSelectedFiles(e.target.files);
+                      e.target.value = '';
+                    }}
+                    className="hidden"
+                  />
+                </div>
+              </div>
+            )}
+          </div>
+        </Card>
+
+        <CameraCaptureModal
+          isOpen={showCameraModal}
+          onClose={() => setShowCameraModal(false)}
+          onConfirmPhoto={handleCameraConfirm}
+          stageLabel="BEFORE"
+          existingGps={formData.latitude != null ? { latitude: formData.latitude, longitude: formData.longitude, accuracy: formData.gps_accuracy } : null}
+        />
+
+        {/* Sticky Mobile Submit Action Bar */}
+        <div className="sticky bottom-0 z-20 bg-[var(--sheet)] border-t border-[var(--rule)] p-3 -mx-4 sm:mx-0 sm:static sm:bg-transparent sm:border-0 sm:p-0 flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-2">
+          <span className="text-xs text-[var(--ink-2)]">
+            {t('submitComplaint.submittingAs')} <strong className="text-[var(--ink)]">{user?.full_name || 'Citizen User'}</strong> ({user?.email})
           </span>
           <Button
             type="submit"
             variant="primary"
             size="lg"
-            disabled={submitting}
+            disabled={submitting || beforePhotos.length < MIN_BEFORE_PHOTOS}
+            title={beforePhotos.length < MIN_BEFORE_PHOTOS ? t('submitComplaint.minPhotosError') : undefined}
+            className="w-full sm:w-auto"
           >
-            {submitting ? 'Submitting & Predicting...' : (
+            {submitting ? t('submitComplaint.submittingBtn') : (
               <span className="flex items-center gap-2">
                 <Send className="w-4 h-4" />
-                Submit Complaint
+                {t('submitComplaint.submitBtn')}
               </span>
             )}
           </Button>

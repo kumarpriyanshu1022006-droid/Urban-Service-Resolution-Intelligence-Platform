@@ -78,14 +78,11 @@ export function AuthProvider({ children }) {
         setLoading(false);
         return;
       }
+      // Clear expired or invalid token; do not auto-login
+      localStorage.removeItem('civic_auth_token');
     }
 
-    // Default to Citizen Jane if no active session for instant interactivity
-    const defaultDemo = DEMO_USERS.citizen;
-    const loginRes = await loginUser(defaultDemo.email, defaultDemo.password);
-    if (loginRes.success && loginRes.data?.user) {
-      setUser(loginRes.data.user);
-    }
+    setUser(null);
     setLoading(false);
   }, []);
 
@@ -94,24 +91,24 @@ export function AuthProvider({ children }) {
   }, [initAuth]);
 
   // Login handler
-  const login = async (email, password) => {
+  const login = async (email, password, rememberMe = true) => {
     setAuthError(null);
-    const res = await loginUser(email, password);
+    const res = await loginUser(email, password, rememberMe);
     if (res.success && res.data?.user) {
       setUser(res.data.user);
-      return { success: true };
+      return { success: true, user: res.data.user };
     }
     setAuthError(res.error || 'Authentication failed');
     return { success: false, error: res.error };
   };
 
-  // Register handler
+  // Register handler (backend strictly enforces citizen role)
   const register = async (userData) => {
     setAuthError(null);
     const res = await registerUser(userData);
     if (res.success && res.data?.user) {
       setUser(res.data.user);
-      return { success: true };
+      return { success: true, user: res.data.user };
     }
     setAuthError(res.error || 'Registration failed');
     return { success: false, error: res.error };
@@ -135,6 +132,15 @@ export function AuthProvider({ children }) {
     setLoading(false);
   };
 
+  const refreshUser = useCallback(async () => {
+    const res = await fetchCurrentUser();
+    if (res.success && res.data) {
+      setUser(res.data);
+      return res.data;
+    }
+    return null;
+  }, []);
+
   return (
     <AuthContext.Provider
       value={{
@@ -144,10 +150,13 @@ export function AuthProvider({ children }) {
         login,
         register,
         logout,
+        refreshUser,
         switchDemoRole,
         isCitizen: user?.role === 'citizen',
         isStaff: user?.role === 'staff',
-        isAdmin: user?.role === 'admin'
+        isDepartment: user?.role === 'department',
+        isAdmin: user?.role === 'admin',
+        isSuperAdmin: user?.role === 'super_admin'
       }}
     >
       {children}
