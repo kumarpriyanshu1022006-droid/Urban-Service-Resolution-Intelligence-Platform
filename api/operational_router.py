@@ -2028,7 +2028,7 @@ def get_configured_departments(
     try:
         cursor = conn.cursor()
         cursor.execute("""
-        SELECT u.department, count(DISTINCT u.id) as staff_count
+        SELECT UPPER(u.department) AS department, count(DISTINCT u.id) as staff_count
         FROM users u
         WHERE u.role = 'staff' AND u.department IS NOT NULL AND TRIM(u.department) != ''
         GROUP BY UPPER(u.department);
@@ -2036,7 +2036,7 @@ def get_configured_departments(
         staff_counts = {str(r["department"]).upper(): r["staff_count"] for r in cursor.fetchall()}
 
         cursor.execute("""
-        SELECT assigned_department,
+        SELECT UPPER(assigned_department) AS assigned_department,
                sum(case when status IN ('Submitted', 'Assigned', 'In Progress', 'On Hold') then 1 else 0 end) as open_ticket_count,
                sum(case when status = 'Closed' then 1 else 0 end) as closed_ticket_count,
                count(*) as total_ticket_count
@@ -2551,7 +2551,7 @@ def list_admin_citizens(
                count(DISTINCT c.id) as total_complaints,
                sum(case when c.status = 'Closed' then 1 else 0 end) as resolved_complaints,
                sum(case when c.status != 'Closed' AND c.status != 'Rejected' then 1 else 0 end) as pending_complaints,
-               COALESCE(ra.lifetime_points, 0) as reward_points
+               MAX(COALESCE(ra.lifetime_points, 0)) as reward_points
         FROM users u
         LEFT JOIN complaints c ON c.citizen_id = u.id
         LEFT JOIN citizen_reward_accounts ra ON ra.citizen_id = u.id
