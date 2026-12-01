@@ -1,6 +1,7 @@
 
 from pathlib import Path
 import json
+import os
 import joblib
 import numpy as np
 import pandas as pd
@@ -14,10 +15,14 @@ from api.auth import require_role
 # 1. PATHS AND MODEL LOADING
 # --------------------------------------------------
 
-MODEL_DIR = Path(r"C:\Users\kumar\Urban\models")
+DEFAULT_MODEL_DIR = Path(__file__).resolve().parent.parent / "models"
+MODEL_DIR = Path(os.environ.get("MODEL_DIR", str(DEFAULT_MODEL_DIR)))
 
-MODEL_PATH = MODEL_DIR / "urban_resolution_final_pipeline.pkl"
-CONFIG_PATH = MODEL_DIR / "urban_resolution_final_config.json"
+MODEL_FILENAME = os.environ.get("MODEL_FILENAME", "urban_resolution_final_pipeline.pkl")
+MODEL_CONFIG_FILENAME = os.environ.get("MODEL_CONFIG_FILENAME", "urban_resolution_final_config.json")
+
+MODEL_PATH = MODEL_DIR / MODEL_FILENAME
+CONFIG_PATH = MODEL_DIR / MODEL_CONFIG_FILENAME
 
 if not MODEL_PATH.is_file():
     raise FileNotFoundError(
@@ -54,9 +59,19 @@ app = FastAPI(
     version="3.0.0"
 )
 
+_RAW_CORS_ORIGINS = os.environ.get(
+    "CORS_ORIGINS",
+    "http://localhost:5173,http://127.0.0.1:5173",
+)
+ALLOWED_ORIGINS = [
+    origin.strip()
+    for origin in _RAW_CORS_ORIGINS.split(",")
+    if origin.strip()
+]
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=ALLOWED_ORIGINS,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],

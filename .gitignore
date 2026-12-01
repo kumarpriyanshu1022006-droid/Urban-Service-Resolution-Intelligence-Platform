@@ -1,4 +1,4 @@
-﻿.env
+.env
 .env.*
 !.env.example
 .venv/
@@ -11,12 +11,22 @@ build/
 *.log
 .DS_Store
 
-# Local operational databases and backups
-data/*.db
-data/*.db-*
-data/*backup*
-data/evidence/
-
-# Local evidence and generated test artifacts
+# Local databases, backups, and WAL/SHM journals
+*.db
+*.db-wal
+*.db-shm
 *.sqlite
 *.sqlite3
+
+# Uploaded evidence & test evidence directories
+data/evidence/
+data/test_gps_verify_evidence/
+data/test_rewards_evidence/
+
+# Large or private datasets
+*.csv
+*.parquet
+!data/historical_sample.parquet
+
+# Local scratch/report preview artifacts
+scratch/

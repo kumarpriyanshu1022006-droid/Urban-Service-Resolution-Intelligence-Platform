@@ -70,7 +70,8 @@ def provision_platform_owner(
         clean_name = (full_name or "Platform Owner").strip()
 
         with conn:
-            cursor.execute(
+            owner_id = db.insert_returning_id(
+                cursor,
                 """
                 INSERT INTO users (
                     email, password_hash, full_name, role, is_active,
@@ -79,7 +80,6 @@ def provision_platform_owner(
                 """,
                 (target_email, pw_hash, clean_name, now_str),
             )
-            owner_id = cursor.lastrowid
             cursor.execute(
                 """
                 INSERT INTO admin_audit_logs (actor_id, actor_email, action, target_user_id, target_email, details, created_at)

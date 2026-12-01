@@ -624,7 +624,8 @@ def admin_create_recognition(
         cert_no = f"CERT-{rs._now_utc().year}-{secrets.token_hex(4).upper()}"
         now_s = rs._now_str()
         with conn:
-            cur = conn.execute("""
+            cur = conn.cursor()
+            award_id = db.insert_returning_id(cur, """
             INSERT INTO citizen_recognition_awards (
                 certificate_no, citizen_id, scope, city, ward, period_key,
                 rank_at_nomination, points_at_nomination, status, certificate_type,
@@ -646,11 +647,11 @@ def admin_create_recognition(
                 now_s,
                 now_s,
             ))
-        return {"success": True, "award_id": cur.lastrowid, "certificate_no": cert_no, "status": "Shortlisted"}
+        return {"success": True, "award_id": award_id, "certificate_no": cert_no, "status": "Shortlisted"}
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     except Exception as exc:
-        if "UNIQUE constraint failed" in str(exc):
+        if db.is_unique_violation(exc):
             raise HTTPException(status_code=400, detail="A recognition record already exists for this citizen, scope, and period.")
         raise
     finally:

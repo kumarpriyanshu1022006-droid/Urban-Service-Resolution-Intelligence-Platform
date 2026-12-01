@@ -6,10 +6,10 @@ Anti-Fraud Ledger, Badges, and Municipal Recognition Engine.
 """
 
 import secrets
-import sqlite3
 from datetime import datetime, timezone, timedelta
 from typing import Optional, Dict, Any, List, Tuple
 
+from api import operational_db as db
 from api.location_service import is_within_nyc, reverse_geocode
 
 NYC_BOROUGHS = {"MANHATTAN", "BROOKLYN", "QUEENS", "BRONX", "STATEN ISLAND"}
@@ -48,7 +48,7 @@ def resolve_complaint_jurisdiction(
 
 
 def assign_citizen_ward(
-    conn: sqlite3.Connection,
+    conn: Any,
     citizen_id: int,
     ward: Optional[str],
     admin_id: int,
@@ -82,7 +82,7 @@ def get_public_alias(full_name: Optional[str], public_alias: Optional[str] = Non
     return parts[0] if parts else "Civic Contributor"
 
 
-def get_reward_config(conn: sqlite3.Connection) -> Dict[str, Any]:
+def get_reward_config(conn: Any) -> Dict[str, Any]:
     """Fetch current reward scoring rules and level thresholds."""
     row = conn.execute("SELECT * FROM reward_config WHERE id = 1;").fetchone()
     if not row:
@@ -92,7 +92,7 @@ def get_reward_config(conn: sqlite3.Connection) -> Dict[str, Any]:
     return dict(row)
 
 
-def update_reward_config(conn: sqlite3.Connection, admin_id: int, updates: Dict[str, Any]) -> Dict[str, Any]:
+def update_reward_config(conn: Any, admin_id: int, updates: Dict[str, Any]) -> Dict[str, Any]:
     """Validate and update reward scoring rules and level thresholds."""
     current = get_reward_config(conn)
     merged = {**current, **{k: v for k, v in updates.items() if v is not None}}
@@ -194,7 +194,7 @@ def compute_level_info(lifetime_points: int, cfg: Dict[str, Any]) -> Dict[str, A
     }
 
 
-def ensure_reward_account(conn: sqlite3.Connection, citizen_id: int) -> None:
+def ensure_reward_account(conn: Any, citizen_id: int) -> None:
     """Create citizen_reward_accounts row if it does not exist."""
     conn.execute("""
     INSERT OR IGNORE INTO citizen_reward_accounts (citizen_id, updated_at)
@@ -202,7 +202,7 @@ def ensure_reward_account(conn: sqlite3.Connection, citizen_id: int) -> None:
     """, (citizen_id, _now_str()))
 
 
-def recompute_account_balances(conn: sqlite3.Connection, citizen_id: int) -> Dict[str, Any]:
+def recompute_account_balances(conn: Any, citizen_id: int) -> Dict[str, Any]:
     """
     Recompute materialized balances on citizen_reward_accounts strictly from the immutable ledger.
     Approved transactions (including approved compensating REOPEN_REVERSAL debits) sum cleanly.
@@ -264,7 +264,7 @@ def recompute_account_balances(conn: sqlite3.Connection, citizen_id: int) -> Dic
 
 
 def _insert_ledger_tx(
-    conn: sqlite3.Connection,
+    conn: Any,
     *,
     idempotency_key: str,
     citizen_id: int,
@@ -292,7 +292,8 @@ def _insert_ledger_tx(
 
     tx_ref = f"TXN-{_now_utc().year}-{secrets.token_hex(4).upper()}"
     now_s = _now_str()
-    cursor = conn.execute("""
+    cursor = conn.cursor()
+    return db.insert_returning_id(cursor, """
     INSERT INTO citizen_reward_transactions (
         transaction_ref, idempotency_key, citizen_id, complaint_id, complaint_reference,
         event_type, points, status, reason, description, city, ward, civic_category,
@@ -317,10 +318,9 @@ def _insert_ledger_tx(
         now_s,
         approved_at,
     ))
-    return cursor.lastrowid
 
 
-def _check_suspicious_activity(conn: sqlite3.Connection, citizen_id: int) -> None:
+def _check_suspicious_activity(conn: Any, citizen_id: int) -> None:
     """
     Flag unusual contribution patterns for manual admin review without auto-penalizing
     or accusing citizens who report legitimate, distinct civic issues.
@@ -359,7 +359,7 @@ def _check_suspicious_activity(conn: sqlite3.Connection, citizen_id: int) -> Non
 
 
 def record_pending_submission_points(
-    conn: sqlite3.Connection,
+    conn: Any,
     complaint_id: int,
     citizen_id: int,
     reference_no: str,
@@ -395,7 +395,7 @@ def record_pending_submission_points(
     recompute_account_balances(conn, citizen_id)
 
 
-def _current_closure_cycle(conn: sqlite3.Connection, complaint_id: int) -> int:
+def _current_closure_cycle(conn: Any, complaint_id: int) -> int:
     """Count prior reopen reversals so re-verified reopened complaints get a fresh idempotency cycle."""
     row = conn.execute(
         "SELECT COUNT(*) FROM citizen_reward_transactions WHERE complaint_id = ? AND event_type = 'REOPEN_REVERSAL';",
@@ -405,7 +405,7 @@ def _current_closure_cycle(conn: sqlite3.Connection, complaint_id: int) -> int:
 
 
 def award_verified_closure_points(
-    conn: sqlite3.Connection,
+    conn: Any,
     complaint_id: int,
     admin_id: int,
 ) -> Dict[str, Any]:
@@ -523,7 +523,7 @@ def award_verified_closure_points(
 
 
 def void_pending_points_for_complaint(
-    conn: sqlite3.Connection,
+    conn: Any,
     complaint_id: int,
     actor_id: Optional[int],
     reason: str,
@@ -555,7 +555,7 @@ def void_pending_points_for_complaint(
 
 
 def reverse_awarded_points_for_reopen(
-    conn: sqlite3.Connection,
+    conn: Any,
     complaint_id: int,
     admin_id: int,
     reason: str,
@@ -606,7 +606,7 @@ def reverse_awarded_points_for_reopen(
 
 
 def make_manual_adjustment(
-    conn: sqlite3.Connection,
+    conn: Any,
     citizen_id: int,
     points: int,
     reason: str,
@@ -646,7 +646,7 @@ def make_manual_adjustment(
 
 
 def evaluate_and_award_badges(
-    conn: sqlite3.Connection,
+    conn: Any,
     citizen_id: int,
     trigger_complaint_id: Optional[int] = None,
 ) -> List[Dict[str, Any]]:
@@ -717,7 +717,7 @@ def get_period_start_utc(period: str) -> Tuple[Optional[str], str]:
 
 
 def get_leaderboard(
-    conn: sqlite3.Connection,
+    conn: Any,
     *,
     scope: str = "CITY",
     period: str = "ALL_TIME",

@@ -32,6 +32,7 @@ from PIL import Image
 
 import api.operational_db as db
 import api.email_service as email_svc
+import api.storage_service as storage_svc
 from api.location_service import (
     normalize_address,
     is_within_nyc,
@@ -437,8 +438,34 @@ async def read_validated_evidence_request(request: Request) -> tuple[Dict[str, A
     return parse_evidence_request_body(content_type, raw_body)
 
 
-def save_validated_evidence_files(reference_no: str, validated_files: List[Dict[str, Any]]) -> tuple[List[Path], List[Dict[str, Any]]]:
-    """Persist validated image bytes to private complaint storage with server-generated filenames."""
+def save_validated_evidence_files(reference_no: str, validated_files: List[Dict[str, Any]]) -> tuple[List[Union[Path, str]], List[Dict[str, Any]]]:
+    """Persist validated image bytes to Supabase private object storage (or local disk fallback)."""
+    if storage_svc.is_object_storage_enabled():
+        uploaded_keys: List[str] = []
+        saved_file_records: List[Dict[str, Any]] = []
+        try:
+            for vf in validated_files:
+                rand_token = secrets.token_hex(16)
+                disk_filename = f"{rand_token}{vf['ext']}"
+                object_key = storage_svc.build_evidence_object_key(reference_no, disk_filename)
+                storage_svc.upload_evidence_object(object_key, vf["data"], vf["mime_type"])
+                uploaded_keys.append(object_key)
+                saved_file_records.append({
+                    "disk_path": object_key,
+                    "stored_filename": disk_filename,
+                    "original_filename": vf["original_filename"],
+                    "file_size": vf["size"],
+                    "content_type": vf["mime_type"],
+                })
+        except Exception as e:
+            for obj_key in uploaded_keys:
+                try:
+                    storage_svc.delete_evidence_object(obj_key)
+                except Exception:
+                    pass
+            raise HTTPException(status_code=500, detail=f"Failed to save evidence file to storage: {str(e)}")
+        return uploaded_keys, saved_file_records
+
     complaint_dir = EVIDENCE_STORAGE_DIR / "complaints" / reference_no
     complaint_dir.mkdir(parents=True, exist_ok=True)
 
@@ -469,10 +496,12 @@ def save_validated_evidence_files(reference_no: str, validated_files: List[Dict[
     return saved_disk_paths, saved_file_records
 
 
-def _cleanup_saved_paths(saved_disk_paths: List[Path]) -> None:
+def _cleanup_saved_paths(saved_disk_paths: List[Union[Path, str]]) -> None:
     for dp in saved_disk_paths:
         try:
-            if os.path.exists(dp):
+            if isinstance(dp, str) and dp.startswith("complaints/") and storage_svc.is_object_storage_enabled():
+                storage_svc.delete_evidence_object(dp)
+            elif os.path.exists(dp):
                 os.remove(dp)
         except Exception:
             pass
@@ -841,12 +870,11 @@ def register(request: RegisterRequest):
 
         now_str = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
         hashed_pw = db.hash_password(request.password)
-        cursor.execute("""
+        user_id = db.insert_returning_id(cursor, """
         INSERT INTO users (email, password_hash, full_name, role, phone, city, ward, leaderboard_consent, created_at)
         VALUES (?, ?, ?, 'citizen', ?, NULL, NULL, 0, ?);
         """, (email, hashed_pw, request.full_name.strip(), request.phone, now_str))
         conn.commit()
-        user_id = cursor.lastrowid
 
         token = generate_token(user_id, email, "citizen")
         return {
@@ -1222,7 +1250,8 @@ def create_department_account(
         pw_hash = db.hash_password(temp_pw)
 
         with conn:
-            cursor.execute(
+            account_id = db.insert_returning_id(
+                cursor,
                 """
                 INSERT INTO department_accounts (
                     department_id, department_code, email, password_hash, is_active, must_change_password,
@@ -1232,7 +1261,6 @@ def create_department_account(
                 """,
                 (dept["id"], dept["code"], email_clean, pw_hash, expires_str, now_str, now_str)
             )
-            account_id = cursor.lastrowid
 
         delivery = email_svc.send_department_credentials_email(
             to_email=email_clean,
@@ -1569,7 +1597,8 @@ def create_platform_admin(
         perms_json = json.dumps(request.admin_permissions or [])
 
         with conn:
-            cursor.execute(
+            admin_id = db.insert_returning_id(
+                cursor,
                 """
                 INSERT INTO users (
                     email, password_hash, full_name, role, department, phone,
@@ -1578,7 +1607,6 @@ def create_platform_admin(
                 """,
                 (email_clean, pw_hash, request.full_name.strip(), request.department, request.phone, perms_json, now_str),
             )
-            admin_id = cursor.lastrowid
             _log_admin_audit(
                 cursor, current_user, "owner_create_admin",
                 target_user_id=admin_id, target_email=email_clean,
@@ -1799,12 +1827,19 @@ def get_owner_analytics(current_user: Dict[str, Any] = Depends(require_role(["su
     conn = db.get_db_connection()
     try:
         cursor = conn.cursor()
-        dept_perf = [dict(r) for r in cursor.execute("""
+        if db.is_postgres():
+            avg_res_expr = "ROUND((AVG(CASE WHEN resolved_at IS NOT NULL THEN EXTRACT(EPOCH FROM (resolved_at::timestamp - created_at::timestamp)) / 3600.0 END))::numeric, 2)"
+            age_days_expr = "(EXTRACT(EPOCH FROM ((NOW() AT TIME ZONE 'UTC') - created_at::timestamp)) / 86400.0)"
+        else:
+            avg_res_expr = "ROUND(AVG(CASE WHEN resolved_at IS NOT NULL THEN (julianday(resolved_at) - julianday(created_at)) * 24.0 END), 2)"
+            age_days_expr = "(julianday('now') - julianday(created_at))"
+
+        dept_perf = [dict(r) for r in cursor.execute(f"""
             SELECT COALESCE(assigned_department, 'UNASSIGNED') AS department,
                    COUNT(*) AS total,
                    SUM(CASE WHEN status IN ('Resolved', 'Closed') THEN 1 ELSE 0 END) AS resolved,
                    SUM(CASE WHEN status NOT IN ('Resolved', 'Closed', 'Rejected') THEN 1 ELSE 0 END) AS pending,
-                   ROUND(AVG(CASE WHEN resolved_at IS NOT NULL THEN (julianday(resolved_at) - julianday(created_at)) * 24.0 END), 2) AS avg_resolution_hours
+                   {avg_res_expr} AS avg_resolution_hours
             FROM complaints
             GROUP BY COALESCE(assigned_department, 'UNASSIGNED')
             ORDER BY total DESC;
@@ -1827,12 +1862,12 @@ def get_owner_analytics(current_user: Dict[str, Any] = Depends(require_role(["su
             LIMIT 12;
         """).fetchall()]
 
-        ageing = dict(cursor.execute("""
+        ageing = dict(cursor.execute(f"""
             SELECT
-                SUM(CASE WHEN status NOT IN ('Resolved', 'Closed', 'Rejected') AND (julianday('now') - julianday(created_at)) < 1 THEN 1 ELSE 0 END) AS under_24h,
-                SUM(CASE WHEN status NOT IN ('Resolved', 'Closed', 'Rejected') AND (julianday('now') - julianday(created_at)) >= 1 AND (julianday('now') - julianday(created_at)) < 3 THEN 1 ELSE 0 END) AS days_1_to_3,
-                SUM(CASE WHEN status NOT IN ('Resolved', 'Closed', 'Rejected') AND (julianday('now') - julianday(created_at)) >= 3 AND (julianday('now') - julianday(created_at)) < 7 THEN 1 ELSE 0 END) AS days_3_to_7,
-                SUM(CASE WHEN status NOT IN ('Resolved', 'Closed', 'Rejected') AND (julianday('now') - julianday(created_at)) >= 7 THEN 1 ELSE 0 END) AS over_7_days
+                SUM(CASE WHEN status NOT IN ('Resolved', 'Closed', 'Rejected') AND {age_days_expr} < 1 THEN 1 ELSE 0 END) AS under_24h,
+                SUM(CASE WHEN status NOT IN ('Resolved', 'Closed', 'Rejected') AND {age_days_expr} >= 1 AND {age_days_expr} < 3 THEN 1 ELSE 0 END) AS days_1_to_3,
+                SUM(CASE WHEN status NOT IN ('Resolved', 'Closed', 'Rejected') AND {age_days_expr} >= 3 AND {age_days_expr} < 7 THEN 1 ELSE 0 END) AS days_3_to_7,
+                SUM(CASE WHEN status NOT IN ('Resolved', 'Closed', 'Rejected') AND {age_days_expr} >= 7 THEN 1 ELSE 0 END) AS over_7_days
             FROM complaints;
         """).fetchone())
 
@@ -2167,7 +2202,7 @@ def create_department(
             raise HTTPException(status_code=409, detail=f"Department name '{clean_name}' already exists.")
 
         with conn:
-            cursor.execute("""
+            new_id = db.insert_returning_id(cursor, """
             INSERT INTO departments (
                 department_code, department_name, description, contact_person,
                 contact_email, contact_number, supported_categories, status,
@@ -2186,7 +2221,6 @@ def create_department(
                 now_str,
                 current_user["id"],
             ))
-            new_id = cursor.lastrowid
         return {
             "success": True,
             "id": new_id,
@@ -2706,11 +2740,10 @@ def create_staff_worker(
         hashed = db.hash_password(temp_password)
         now_str = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
         with conn:
-            cursor.execute("""
+            new_id = db.insert_returning_id(cursor, """
             INSERT INTO users (email, password_hash, full_name, role, department, phone, is_active, must_change_password, token_version, created_at)
             VALUES (?, ?, ?, 'staff', ?, ?, 1, 1, 1, ?);
             """, (clean_email, hashed, clean_name, dept_code, (request.phone or "").strip() or None, now_str))
-            new_id = cursor.lastrowid
             _log_admin_audit(
                 cursor,
                 current_user,
@@ -3433,7 +3466,7 @@ def submit_new_complaint(
 
         with conn:
             comp_city, comp_ward = rs.resolve_complaint_jurisdiction(db_lat, db_lon)
-            cursor.execute("""
+            complaint_id = db.insert_returning_id(cursor, """
             INSERT INTO complaints (
                 reference_no, citizen_id, problem, problem_detail, agency, agency_name,
                 borough, incident_zip, incident_address, location_type, description,
@@ -3477,7 +3510,6 @@ def submit_new_complaint(
                 now_str,
                 now_str
             ))
-            complaint_id = cursor.lastrowid
 
             # Record pending civic reward points on valid complaint submission
             rs.record_pending_submission_points(
@@ -3755,7 +3787,7 @@ async def submit_complaint_with_evidence(
         with conn:
             cursor = conn.cursor()
             comp_city, comp_ward = rs.resolve_complaint_jurisdiction(db_lat, db_lon)
-            cursor.execute("""
+            complaint_id = db.insert_returning_id(cursor, """
             INSERT INTO complaints (
                 reference_no, citizen_id, problem, problem_detail, agency, agency_name,
                 borough, incident_zip, incident_address, location_type, description,
@@ -3798,12 +3830,11 @@ async def submit_complaint_with_evidence(
                 now_str,
                 now_str,
             ))
-            complaint_id = cursor.lastrowid
 
             evidence_ids = []
             for idx, srec in enumerate(saved_file_records):
                 pm = photo_meta_list[idx] if idx < len(photo_meta_list) else {}
-                cursor.execute("""
+                ev_id = db.insert_returning_id(cursor, """
                 INSERT INTO complaint_evidence (
                     complaint_id, uploader_id, uploader_role, file_path, stored_filename,
                     original_filename, file_size, content_type, evidence_type, evidence_stage,
@@ -3831,7 +3862,7 @@ async def submit_complaint_with_evidence(
                     pm.get("gps_metadata_status", "GALLERY_NO_GPS"),
                     now_str,
                 ))
-                evidence_ids.append(cursor.lastrowid)
+                evidence_ids.append(ev_id)
 
             rs.record_pending_submission_points(
                 conn,
@@ -5034,7 +5065,7 @@ async def upload_citizen_evidence(
                 evidence_ids = list(reused_ids)
                 for idx, srec in enumerate(saved_file_records):
                     pm = photo_meta_list[idx] if idx < len(photo_meta_list) else {}
-                    cursor.execute("""
+                    ev_id = db.insert_returning_id(cursor, """
                     INSERT INTO complaint_evidence (
                         complaint_id, uploader_id, uploader_role, file_path, stored_filename,
                         original_filename, file_size, content_type, evidence_type, evidence_stage,
@@ -5063,7 +5094,7 @@ async def upload_citizen_evidence(
                         notes,
                         now_str
                     ))
-                    evidence_ids.append(cursor.lastrowid)
+                    evidence_ids.append(ev_id)
 
                 cursor.execute("""
                 INSERT INTO complaint_history (
@@ -5263,7 +5294,7 @@ async def upload_completion_evidence(
                 evidence_ids = []
                 for idx, srec in enumerate(saved_file_records):
                     pm = photo_meta_list[idx] if idx < len(photo_meta_list) else {}
-                    cursor.execute("""
+                    ev_id = db.insert_returning_id(cursor, """
                     INSERT INTO complaint_evidence (
                         complaint_id, uploader_id, uploader_role, file_path, stored_filename,
                         original_filename, file_size, content_type, evidence_type, evidence_stage,
@@ -5292,7 +5323,7 @@ async def upload_completion_evidence(
                         notes,
                         now_str
                     ))
-                    evidence_ids.append(cursor.lastrowid)
+                    evidence_ids.append(ev_id)
 
                 # History audit event
                 hist_comment = f"Work Completed: {notes} ({len(saved_file_records)} photo(s) submitted for verification)."
@@ -5456,10 +5487,36 @@ def get_evidence_file(
         elif user_role == "admin" and not has_admin_permission(user, "complaints", "view"):
             raise HTTPException(status_code=403, detail="Forbidden: missing required permission 'complaints:view'.")
 
+        if storage_svc.is_object_storage_enabled():
+            object_key = storage_svc.derive_object_key_from_row(dict(row))
+            if not object_key:
+                raise HTTPException(status_code=403, detail="Forbidden: Invalid evidence storage path.")
+            try:
+                asset_bytes = storage_svc.download_evidence_object(object_key)
+            except storage_svc.StorageError as exc:
+                if exc.status_code in (400, 404):
+                    raise HTTPException(status_code=404, detail="Evidence asset not found on storage server.") from exc
+                raise HTTPException(status_code=502, detail="Failed to retrieve evidence asset from storage.") from exc
+
+            safe_orig_name = os.path.basename(str(row["original_filename"] or "evidence")).replace('"', "")
+            return Response(
+                content=asset_bytes,
+                media_type=row["content_type"],
+                headers={
+                    "Content-Disposition": f'inline; filename="{safe_orig_name}"',
+                    "Cache-Control": "private, no-store, must-revalidate",
+                    "Referrer-Policy": "no-referrer",
+                },
+            )
+
         # Path resolution and containment verification (prevents directory traversal)
         storage_root = EVIDENCE_STORAGE_DIR.resolve()
         try:
-            file_path = Path(row["file_path"]).resolve()
+            raw_fp = str(row["file_path"] or "")
+            if raw_fp.replace("\\", "/").startswith("complaints/"):
+                file_path = (storage_root / raw_fp.replace("\\", "/")).resolve()
+            else:
+                file_path = Path(raw_fp).resolve()
             if not file_path.is_relative_to(storage_root):
                 raise HTTPException(status_code=403, detail="Forbidden: Evidence file resides outside permitted storage directory.")
         except (ValueError, RuntimeError):

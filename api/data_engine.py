@@ -1,9 +1,11 @@
 """
 Memory-efficient DuckDB read-only query engine for historical complaints.
-Queries C:\\Users\\kumar\\Urban\\export.csv without loading into Pandas.
+Queries an external historical CSV configured via HISTORICAL_CSV_PATH without loading into Pandas.
 """
 
 from pathlib import Path
+import os
+import re
 import threading
 import time
 from typing import Optional, Dict, Any, List
@@ -13,8 +15,35 @@ import duckdb
 # CONFIGURATION & CONSTANTS
 # --------------------------------------------------
 
-CSV_PATH = Path(r"C:\Users\kumar\Urban\export.csv")
-CSV_SQL_PATH = "C:/Users/kumar/Urban/export.csv"
+DEFAULT_SAMPLE_PARQUET = Path(__file__).resolve().parent.parent / "data" / "historical_sample.parquet"
+
+
+def _resolve_dataset_path() -> Optional[Path]:
+    """Resolve HISTORICAL_CSV_PATH if set, otherwise fall back to compact sample Parquet if present."""
+    raw = os.environ.get("HISTORICAL_CSV_PATH", "").strip()
+    if raw:
+        return Path(raw)
+    if DEFAULT_SAMPLE_PARQUET.is_file():
+        return DEFAULT_SAMPLE_PARQUET
+    return None
+
+
+def _source_relation_sql() -> str:
+    """Return DuckDB table-function expression for the active CSV or Parquet dataset."""
+    dataset_path = _resolve_dataset_path()
+    if dataset_path is None:
+        raise FileNotFoundError("Historical dataset is not configured.")
+    sql_path = str(dataset_path).replace("\\", "/").replace("'", "''")
+    if dataset_path.suffix.lower() == ".parquet":
+        return f"read_parquet('{sql_path}')"
+    return f"read_csv('{sql_path}', header=true, sample_size=200, all_varchar=true)"
+
+_RAW_DUCKDB_MAX_MEMORY = os.environ.get("DUCKDB_MAX_MEMORY", "256MB").strip()
+DUCKDB_MAX_MEMORY = (
+    _RAW_DUCKDB_MAX_MEMORY
+    if re.fullmatch(r"\d+(?:KB|MB|GB|B)", _RAW_DUCKDB_MAX_MEMORY, re.IGNORECASE)
+    else "256MB"
+)
 
 # Bounded scan window for responsive interactive queries
 DEFAULT_SCAN_LIMIT = 50000
@@ -59,32 +88,41 @@ VALID_SORT_ORDERS = {
 def _create_connection() -> duckdb.DuckDBPyConnection:
     """Create a bounded, read-only DuckDB connection."""
     con = duckdb.connect(":memory:")
-    con.execute("PRAGMA max_memory='1.5GB'")
+    con.execute(f"PRAGMA max_memory='{DUCKDB_MAX_MEMORY}'")
     con.execute("PRAGMA threads=2")
     return con
 
 
 def verify_csv_access() -> Dict[str, Any]:
-    """Check whether the historical CSV is present and readable."""
-    if not CSV_PATH.is_file():
+    """Check whether the historical dataset (CSV or sample Parquet) is configured, present, and readable."""
+    dataset_path = _resolve_dataset_path()
+    if dataset_path is None:
         return {
             "available": False,
-            "path": str(CSV_PATH),
-            "error": "Historical CSV file not found at specified path."
+            "path": None,
+            "error": "Historical dataset is not configured (HISTORICAL_CSV_PATH is unset and sample Parquet is absent)."
+        }
+    if not dataset_path.is_file():
+        return {
+            "available": False,
+            "path": str(dataset_path),
+            "error": "Historical dataset file not found at specified path."
         }
     try:
-        size_bytes = CSV_PATH.stat().st_size
+        size_bytes = dataset_path.stat().st_size
         return {
             "available": True,
-            "path": str(CSV_PATH),
+            "path": str(dataset_path),
+            "format": "parquet" if dataset_path.suffix.lower() == ".parquet" else "csv",
             "size_bytes": size_bytes,
-            "size_gb": round(size_bytes / (1024 ** 3), 2)
+            "size_mb": round(size_bytes / (1024 ** 2), 2),
+            "size_gb": round(size_bytes / (1024 ** 3), 4)
         }
     except Exception as exc:
         return {
             "available": False,
-            "path": str(CSV_PATH),
-            "error": f"Failed to access CSV file: {exc}"
+            "path": str(dataset_path),
+            "error": f"Failed to access dataset file: {exc}"
         }
 
 
@@ -177,7 +215,7 @@ def query_paginated_complaints(
             "Status" as status,
             TRY_STRPTIME("Created Date", '%m/%d/%Y %I:%M:%S %p') as created_dt,
             TRY_STRPTIME("Closed Date", '%m/%d/%Y %I:%M:%S %p') as closed_dt
-        FROM read_csv('{CSV_SQL_PATH}', header=true, sample_size=200, all_varchar=true)
+        FROM {_source_relation_sql()}
         LIMIT {int(scan_limit)}
     ),
     filtered_set AS (
@@ -224,7 +262,7 @@ def query_paginated_complaints(
             "Incident Zip" as incident_zip,
             "Borough" as borough,
             "Status" as status
-        FROM read_csv('{CSV_SQL_PATH}', header=true, sample_size=200, all_varchar=true)
+        FROM {_source_relation_sql()}
         LIMIT {int(scan_limit)}
     )
     SELECT count(*) as total_matching
@@ -335,7 +373,7 @@ def query_complaint_by_id(
             "Longitude" as longitude,
             TRY_STRPTIME("Created Date", '%m/%d/%Y %I:%M:%S %p') as created_dt,
             TRY_STRPTIME("Closed Date", '%m/%d/%Y %I:%M:%S %p') as closed_dt
-        FROM read_csv('{CSV_SQL_PATH}', header=true, sample_size=200, all_varchar=true)
+        FROM {_source_relation_sql()}
         LIMIT {int(scan_limit)}
     )
     SELECT *,
@@ -423,7 +461,7 @@ def query_historical_summary(
             "Status",
             TRY_STRPTIME("Created Date", '%m/%d/%Y %I:%M:%S %p') as created_dt,
             TRY_STRPTIME("Closed Date", '%m/%d/%Y %I:%M:%S %p') as closed_dt
-        FROM read_csv('{CSV_SQL_PATH}', header=true, sample_size=200, all_varchar=true)
+        FROM {_source_relation_sql()}
         LIMIT {int(scan_limit)}
     ),
     closed_cases AS (
@@ -458,6 +496,8 @@ def query_historical_summary(
         active_cnt = int(res["active_backlog"])
         anomalous_cnt = int(res.get("anomalous_records", 0))
 
+        active_path = _resolve_dataset_path()
+        source_label = active_path.name if active_path else "historical dataset"
         payload = {
             "dataset_scope": "bounded_scan_window",
             "scan_window_size": scan_limit,
@@ -474,7 +514,7 @@ def query_historical_summary(
             "sub_24h_rate": float(res["sub_24h_rate"]) if res["sub_24h_rate"] is not None else 0.0,
             "extended_duration_rate": float(res["extended_duration_rate"]) if res["extended_duration_rate"] is not None else 0.0,
             "query_duration_seconds": elapsed,
-            "scope_disclosure": f"Summary figures are calculated strictly across the bounded scan window of {scan_limit} records from export.csv, not the full historical archive.",
+            "scope_disclosure": f"Summary figures are calculated strictly across the bounded scan window of {total_scanned} records (limit {scan_limit}) from {source_label}, not the full historical archive.",
             "cached": False,
         }
 
@@ -531,7 +571,7 @@ def query_historical_distributions(
                 "Status" as status,
                 TRY_STRPTIME("Created Date", '%m/%d/%Y %I:%M:%S %p') as created_dt,
                 TRY_STRPTIME("Closed Date", '%m/%d/%Y %I:%M:%S %p') as closed_dt
-            FROM read_csv('{CSV_SQL_PATH}', header=true, sample_size=200, all_varchar=true)
+            FROM {_source_relation_sql()}
             LIMIT {int(scan_limit)}
         )
         SELECT 
@@ -555,7 +595,7 @@ def query_historical_distributions(
                 "Status" as status,
                 TRY_STRPTIME("Created Date", '%m/%d/%Y %I:%M:%S %p') as created_dt,
                 TRY_STRPTIME("Closed Date", '%m/%d/%Y %I:%M:%S %p') as closed_dt
-            FROM read_csv('{CSV_SQL_PATH}', header=true, sample_size=200, all_varchar=true)
+            FROM {_source_relation_sql()}
             LIMIT {int(scan_limit)}
         )
         SELECT 
@@ -578,7 +618,7 @@ def query_historical_distributions(
                 "Status" as status,
                 TRY_STRPTIME("Created Date", '%m/%d/%Y %I:%M:%S %p') as created_dt,
                 TRY_STRPTIME("Closed Date", '%m/%d/%Y %I:%M:%S %p') as closed_dt
-            FROM read_csv('{CSV_SQL_PATH}', header=true, sample_size=200, all_varchar=true)
+            FROM {_source_relation_sql()}
             LIMIT {int(scan_limit)}
         ),
         closed_cases AS (
@@ -626,7 +666,7 @@ def query_historical_distributions(
                 "Status" as status,
                 TRY_STRPTIME("Created Date", '%m/%d/%Y %I:%M:%S %p') as created_dt,
                 TRY_STRPTIME("Closed Date", '%m/%d/%Y %I:%M:%S %p') as closed_dt
-            FROM read_csv('{CSV_SQL_PATH}', header=true, sample_size=200, all_varchar=true)
+            FROM {_source_relation_sql()}
             LIMIT {int(scan_limit)}
         ),
         all_days AS (
@@ -706,7 +746,7 @@ def query_distinct_filters(scan_limit: int = DEFAULT_SCAN_LIMIT) -> Dict[str, An
                 "Borough" as borough,
                 "Problem (formerly Complaint Type)" as problem,
                 "Status" as status
-            FROM read_csv('{CSV_SQL_PATH}', header=true, sample_size=200, all_varchar=true)
+            FROM {_source_relation_sql()}
             LIMIT {int(scan_limit)}
         )
         SELECT 

@@ -1,0 +1,62 @@
+{
+  "model_name": "LightGBM_L2",
+  "target": "Resolution Days",
+  "input_features": [
+    "Agency",
+    "Agency Name",
+    "Problem (formerly Complaint Type)",
+    "Problem Detail (formerly Descriptor)",
+    "Location Type",
+    "Incident Zip",
+    "City",
+    "Borough",
+    "Community Board",
+    "Council District",
+    "Police Precinct",
+    "Open Data Channel Type",
+    "Latitude",
+    "Longitude",
+    "Created Hour",
+    "Created Day",
+    "Created Month",
+    "Created DayOfWeek"
+  ],
+  "categorical_features": [
+    "Agency",
+    "Agency Name",
+    "Problem (formerly Complaint Type)",
+    "Problem Detail (formerly Descriptor)",
+    "Location Type",
+    "Incident Zip",
+    "City",
+    "Borough",
+    "Community Board",
+    "Council District",
+    "Police Precinct",
+    "Open Data Channel Type"
+  ],
+  "numerical_features": [
+    "Latitude",
+    "Longitude",
+    "Created Hour",
+    "Created Day",
+    "Created Month",
+    "Created DayOfWeek"
+  ],
+  "excluded_features": [
+    "Status",
+    "Created Date",
+    "Closed Date",
+    "Due Date",
+    "Resolution Days"
+  ],
+  "prediction_postprocessing": "clip at zero days",
+  "metrics": {
+    "model": "LightGBM_L2",
+    "MAE_days": 0.3624120784691901,
+    "MAE_hours": 8.697889883260562,
+    "RMSE_days": 0.7532941543675024,
+    "R2": 0.6938338376081852,
+    "negative_raw_predictions": 218
+  }
+}
